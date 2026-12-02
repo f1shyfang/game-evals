@@ -1,0 +1,178 @@
+"""Verify the CLI fixture and durable, single-sample attempt behavior."""
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+import pytest
+
+from game_evals.experiment import create_run
+from game_evals.providers import ModelResult, OfflineAdapter
+from game_evals.runner import execute_run
+from game_evals.store import open_store
+
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURE = ROOT / "experiments" / "avalon_replay.toml"
+
+
+def cli(database, *arguments):
+    env = {**os.environ, "PYTHONPATH": str(ROOT / "src")}
+    result = subprocess.run(
+        [sys.executable, "-m", "game_evals", "--db", str(database), *arguments],
+        env=env, cwd=ROOT, capture_output=True, text=True, check=True,
+    )
+    return json.loads(result.stdout)
+
+
+def test_recorded_acceptance_via_cli(tmp_path):
+    database = tmp_path / "run.sqlite3"
+    started = cli(database, "run", str(FIXTURE), "--stop-after", "1")
+    run_id = started["run_id"]
+    assert started["status"] == "interrupted"
+    assert started["processed"] == started["pending"] == 1
+    selection = [run_id, "--game", "1aKReQ", "--seat", "player-2", "--checkpoint", "vote-9"]
+    conditions = cli(database, "inspect", *selection)["checkpoints"][0]["conditions"]
+    assert set(conditions) == {"actions_only", "with_dialogue"}
+    actions, dialogue = conditions["actions_only"], conditions["with_dialogue"]
+    assert actions["view"]["event_cutoff"] == dialogue["view"]["event_cutoff"] == 9
+    assert actions["view"]["proposal"] == dialogue["view"]["proposal"]
+    assert actions["view"]["proposal"]["position"] == 2
+    assert [event["position"] for event in actions["view"]["events"]] == [2]
+    assert [event["position"] for event in dialogue["view"]["events"]] == list(range(2, 9))
+    assert len(actions["attempts"]) == 1
+    assert dialogue["attempts"] == []
+    for condition in conditions.values():
+        payload = json.loads(condition["request"]["input"][0]["content"])
+        assert payload["view"] == condition["view"]
+        assert "roles" not in payload["view"]
+        assert "scoring_key" not in payload
+
+    resumed = cli(database, "resume", run_id)
+    assert resumed["status"] == "completed"
+    assert resumed["processed"] == 1
+    assert cli(database, "resume", run_id)["processed"] == 0
+    with open_store(database) as db:
+        events = json.loads(db.execute("SELECT events FROM replay_games").fetchone()[0])
+        relevant = {event["position"]: event for event in events if event["position"] in (8, 9)}
+        assert relevant[8]["turn"] == relevant[9]["turn"]
+        assert relevant[9]["kind"] == "ballot"
+
+    for samples in (20, 40):
+        report = cli(database, "score", run_id, "--bootstrap-samples", str(samples))
+        assert report["settings"]["bootstrap_samples"] == samples
+        model = report["report"]["models"]["gpt-5-nano"]
+        for condition in conditions:
+            assert model[condition]["brier"]["estimate"] == pytest.approx(0.24)
+            assert model[condition]["usage"]["attempts"] == 1
+    inspected = cli(database, "inspect", *selection)
+    assert [item["id"] for item in inspected["reports"]] == [1, 2]
+    assert len({item["scorer_version"] for item in inspected["reports"]}) == 1
+
+
+def test_unknown_in_flight_attempt_is_preserved_and_retried(tmp_path):
+    class Interrupt:
+        def dispatch(self, request):
+            raise KeyboardInterrupt
+
+    database = tmp_path / "unknown.sqlite3"
+    with open_store(database) as db:
+        run_id = create_run(db, FIXTURE)
+        with pytest.raises(KeyboardInterrupt):
+            execute_run(db, run_id, adapter=Interrupt())
+        assert db.execute("SELECT status FROM attempts").fetchone()[0] == "dispatching"
+    with open_store(database) as db:
+        assert execute_run(db, run_id)["processed"] == 2
+        attempts = db.execute("SELECT request_id, status FROM attempts ORDER BY id").fetchall()
+        assert [row["status"] for row in attempts] == ["unknown", "completed", "completed"]
+        assert attempts[0]["request_id"] == attempts[1]["request_id"]
+        assert attempts[1]["request_id"] != attempts[2]["request_id"]
+
+
+def test_invalid_forecast_gets_one_correction_and_remains_missing():
+    class Invalid(OfflineAdapter):
+        def dispatch(self, request):
+            return ModelResult("completed", "{}")
+
+    with open_store(":memory:") as db:
+        run_id = create_run(db, FIXTURE)
+        assert execute_run(db, run_id, adapter=Invalid(), stop_after=1)["processed"] == 1
+        attempts = db.execute("SELECT * FROM attempts ORDER BY number").fetchall()
+        assert [row["status"] for row in attempts] == ["invalid", "invalid"]
+        first, second = [json.loads(row["request"]) for row in attempts]
+        assert second["input"][:-1] == first["input"]
+        assert "exactly once" in second["input"][-1]["content"]
+        assert db.execute("SELECT status FROM requests ORDER BY id").fetchone()[0] == "missing"
+
+
+def test_responses_adapter_captures_usage_and_exact_body_without_network():
+    from types import SimpleNamespace
+
+    from game_evals.providers import OpenAIAdapter, model_request, usage_cost
+
+    usage = {
+        "input_tokens": 140, "input_tokens_details": {"cached_tokens": 100},
+        "output_tokens": 20, "output_tokens_details": {"reasoning_tokens": 10},
+    }
+    request = model_request(
+        "example-snapshot",
+        {"task": "spy_beliefs", "view": {"seat": "P2"}, "offline_example": {}},
+        reasoning_effort="medium", provider="openai",
+    )
+
+    def send(**body):
+        assert body == request
+        assert body["reasoning"] == {"effort": "medium"} and body["store"] is False
+        assert "offline_example" not in json.loads(body["input"][0]["content"])
+        return SimpleNamespace(
+            usage=SimpleNamespace(model_dump=lambda **_: usage),
+            status="completed", model="returned-snapshot", id="response-id", output_text="{}",
+        )
+
+    client = SimpleNamespace(responses=SimpleNamespace(create=send))
+    result = OpenAIAdapter(timeout=120, client=client).dispatch(request)
+    assert result.status == result.provider_status == "completed"
+    assert result.usage == usage
+    assert result.returned_model == "returned-snapshot"
+    assert result.provider_id == "response-id"
+    assert usage_cost(result, {
+        "input_per_million": 2, "cached_input_per_million": 1, "output_per_million": 3,
+    }) == pytest.approx(240 / 1_000_000)
+
+
+def test_scored_development_run_produces_valid_held_out_settings_without_network(tmp_path):
+    from game_evals.runner import get_snapshot, score_run
+
+    class FakePaidProvider:
+        def dispatch(self, request):
+            content = json.loads(request["input"][0]["content"])
+            assert request["reasoning"]["effort"] == "medium"
+            assert "offline_example" not in content
+            return ModelResult(
+                "completed", json.dumps(dict.fromkeys(content["view"]["targets"], 40)),
+                returned_model=request["model"],
+            )
+
+    development = ROOT / "experiments" / "avalon_replay_dev.toml"
+    held_out = ROOT / "experiments" / "avalon_replay_held_out.toml"
+    config = tmp_path / held_out.name
+    config.write_text(held_out.read_text().replace(
+        "../data/avalon/manifest.json", str(ROOT / "data" / "avalon" / "manifest.json"),
+    ))
+    with open_store(":memory:") as db:
+        development_id = create_run(db, development)
+        snapshot = get_snapshot(db, development_id)
+        result = execute_run(db, development_id, adapter=FakePaidProvider())
+        assert result["processed"] == snapshot["request_count"]
+        report = score_run(
+            db, development_id, {"bootstrap_samples": 20, "bootstrap_seed": 0},
+        )["report"]
+        decision = report["held_out_repeat_selection"]
+        assert decision["repeats"] == 3
+        assert decision["development_run_id"] == development_id
+        assert decision["missing_development_predictions"] == 0
+        (tmp_path / "avalon_replay_repeat_selection.json").write_text(json.dumps(decision))
+        frozen = get_snapshot(db, create_run(db, config))
+        assert frozen["repeat_decision"] == decision
+        assert len(frozen["games"]) == 15

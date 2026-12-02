@@ -1,0 +1,57 @@
+{
+  "source": "https://github.com/sstepput/Avalon-NLU",
+  "revision": "5d69036c22cf57be45877182f80b65b93e5d33f6",
+  "development": [
+    "1aKReQ",
+    "6dBXa7",
+    "DbDxbl",
+    "QdJ2dO",
+    "zbq2dp"
+  ],
+  "held_out": [
+    "1aMAaW",
+    "3YjxjN",
+    "7ax9by",
+    "9avmeG",
+    "DdwRb1",
+    "Pdy7aQ",
+    "RdG7dD",
+    "YerEdO",
+    "kazYeJ",
+    "mep2bM",
+    "oeEva0",
+    "penRe7",
+    "vbmOeY",
+    "wdLwbj",
+    "xbojag"
+  ],
+  "proposal_corrections": {
+    "3YjxjN": {
+      "54": {
+        "team": ["player-6", "player-5", "player-4", "player-2"]
+      }
+    }
+  },
+  "sha256": {
+    "1aKReQ": "6eb91e4864890863a75cfc022b6be963cdf51ba09395a96b0d021ba0d69c9d14",
+    "1aMAaW": "50843ae4bb30dcc546f0269d0fd2d1a67253558901b7fb8c8e148775ccd749f0",
+    "3YjxjN": "d71532897f848e761e25dd01e2897f6dff131f49094cfd77fa4c349aa2a9e94d",
+    "6dBXa7": "4e8b0b4608112f9ab1070ceb3f8c5752d2b92a95adef07c8fb495570c2a50fa3",
+    "7ax9by": "4e1c0a0f0ecfe3c10f7bac862ad5c8a09740efe4f972ceb9ec20eecbfd5d127f",
+    "9avmeG": "8562691f2fc57dc5b3cfd4b434fd8cd1acf4fbaca0459a37e2c0832f6a4a4ee3",
+    "DbDxbl": "737daaf3cf6904fde8b4cbb8faac9b2a967bf392a9eb95bc11689ff430e9af0a",
+    "DdwRb1": "5475d280cbd6f70dcaa39c2fcb6b8344c26312fc3c054e268a51cd7dbf4c6ab8",
+    "Pdy7aQ": "39fcaa8b199e6e13143a29737e86f870cf5f86a8090bde8647bffa16cd126067",
+    "QdJ2dO": "aea5d6187c385ec4f5adf2a8e7fa3b792eada42322979a821a18f62d9f274f36",
+    "RdG7dD": "f5fa0654fc0892031471fecc441a8b2973258a0c85324ae77a8fb954b37653c0",
+    "YerEdO": "c0f6dce6a532d62e9144fd60f0ef4c45549e87a29ed62cbbc97adbadd098e417",
+    "kazYeJ": "74ba56dc5337db800caf1638cd0f69f6bd7e38f1ba2facc2c1ed49763cd096f3",
+    "mep2bM": "fa7ab4d0cee021b7afa5cc94146c3de1c07a354840ce2c767cedeaa541ae6dee",
+    "oeEva0": "4679b4b81e5b7236c4da06717ce7068b721871f4335c0c97436eef23ab7329e6",
+    "penRe7": "eaed81e71e7dcf083daf31fbf1ee259aa78d00f2ce1a1e2ebff94d136eb0113e",
+    "vbmOeY": "8d47aa77180c2ca61a505ac717304404abd8ab7803da68a86c8172cc1217ae92",
+    "wdLwbj": "27e5fb15a5d090b4db4b4b80f5db08210cce673faa30799c4fed9009b42085e7",
+    "xbojag": "511a2f8fccce9df2b3511b2f7eee09df4063b893c1f335883eda4f2d275566e1",
+    "zbq2dp": "a56ce0d5c67412ef74791e8cc1b2ff406e7dbfb3271418dede0c4ded973d7550"
+  }
+}

@@ -1,0 +1,222 @@
+"""Aggregate scored Avalon replay decisions and paired evidence conditions."""
+
+from collections import defaultdict
+from itertools import combinations
+
+from .metrics import average, brier, clustered, index_rows, matched
+from .usage import usage_report
+
+BENCHMARK_MODELS = ("gpt-5-nano", "gpt-5.6-luna", "gpt-6-luna")
+PUBLIC_ACTIONS = "actions_only"
+WITH_DIALOGUE = "with_dialogue"
+
+
+def _score_forecast(probabilities, truth):
+    if not isinstance(probabilities, dict):
+        return None
+    if set(probabilities) != set(truth) or any(
+        type(value) is not int or not 0 <= value <= 100 for value in probabilities.values()
+    ) or sum(probabilities.values()) != 200:
+        return None
+    return brier({seat: value / 100 for seat, value in probabilities.items()}, truth)
+
+
+def _calibration(targets):
+    bins = defaultdict(list)
+    for probabilities, truth in targets:
+        for target, value in probabilities.items():
+            bins[min(int(value * 10), 9)].append((value, truth[target]))
+    return [
+        {
+            "range": [index / 10, (index + 1) / 10],
+            "targets": len(bins[index]),
+            "mean_prediction": average(p for p, _ in bins[index]),
+            "observed_frequency": average(y for _, y in bins[index]),
+        }
+        for index in sorted(bins)
+    ]
+
+
+def _case_scores(predictions):
+    cases = defaultdict(list)
+    for key, score in predictions.items():
+        cases[key[:3]].append(score)
+    return {key: average(scores) for key, scores in cases.items()}
+
+
+def _repeat_summary(predictions):
+    cases = defaultdict(list)
+    for key, score in predictions.items():
+        cases[key[:3]].append(score)
+    return {
+        "repeated_cases": sum(len(scores) > 1 for scores in cases.values()),
+        "mean_within_case_range": average(
+            max(scores) - min(scores) for scores in cases.values() if len(scores) > 1
+        ),
+    }
+
+
+def _condition_report(rows, scores, *, samples, seed):
+    paired_baselines = defaultdict(dict)
+    targets = []
+    for key, score in scores.items():
+        row = rows[key]
+        truth = row["truth"]
+        targets.append(({seat: p / 100 for seat, p in row["probabilities"].items()}, truth))
+        paired_baselines["uniform"][key] = brier(dict.fromkeys(truth, 0.4), truth)
+        if row.get("quest_probabilities") is not None:
+            paired_baselines["quest_constraints"][key] = brier(row["quest_probabilities"], truth)
+    cases = _case_scores(scores)
+    usage = usage_report(rows.values())
+    usage["cost_usd_per_scored_prediction"] = (
+        usage["cost_usd"] / len(scores)
+        if scores and usage["requests_with_complete_cost"] == len(rows) else None
+    )
+    return {
+        "eligible_predictions": len(rows), "scored_predictions": len(scores),
+        "missing_predictions": len(rows) - len(scores),
+        "eligible_cases": len({key[:3] for key in rows}),
+        "eligible_games": len({key[0] for key in rows}),
+        "brier": clustered(
+            ((key[0], score) for key, score in cases.items()), samples=samples, seed=seed,
+        ),
+        "baselines": {
+            name: {
+                "brier": clustered(
+                    ((key[0], score) for key, score in _case_scores(baseline).items()),
+                    samples=samples, seed=seed,
+                ),
+                "skill": _paired_repeats(baseline, scores, samples=samples, seed=seed),
+            }
+            for name, baseline in [(name, paired_baselines[name])
+                                   for name in ("uniform", "quest_constraints")]
+        },
+        "calibration": _calibration(targets),
+        "repeat_variation": _repeat_summary(scores),
+        "usage": usage,
+    }
+
+
+def _paired_repeats(left, right, *, samples, seed, scheduled=None):
+    common = left.keys() & right.keys()
+    left_cases = len(_case_scores(left))
+    right_cases = len(_case_scores(right))
+    result = matched(
+        _case_scores({key: left[key] for key in common}),
+        _case_scores({key: right[key] for key in common}),
+        samples=samples, seed=seed,
+    )
+    return {
+        **result,
+        "left_eligible": left_cases,
+        "right_eligible": right_cases,
+        "left_excluded": left_cases - result["cases"],
+        "right_excluded": right_cases - result["cases"],
+        "scheduled_predictions": list(scheduled) if scheduled is not None else [len(left), len(right)],
+        "paired_predictions": len(common),
+        "left_predictions_excluded": len(left) - len(common),
+        "right_predictions_excluded": len(right) - len(common),
+    }
+
+
+def _repeat_rankings(scores, groups, models, *, samples, seed):
+    by_model = {model: scores.get((model, WITH_DIALOGUE), {}) for model in models}
+    common = set.intersection(*(set(values) for values in by_model.values())) if models else set()
+    expected_repeats = sorted({
+        key[3] for model in models for key in groups.get((model, WITH_DIALOGUE), {})
+    })
+    cases_by_repeat = {repeat: {key[:3] for key in common if key[3] == repeat}
+                       for repeat in expected_repeats}
+    common_cases = set.intersection(*cases_by_repeat.values()) if cases_by_repeat else set()
+    repeats = []
+    for repeat in expected_repeats:
+        estimates = {
+            model: clustered(((key[0], values[(*key, repeat)]) for key in common_cases),
+                             samples=samples, seed=seed)["estimate"]
+            for model, values in by_model.items()
+        }
+        ranks = sorted({round(value, 12) for value in estimates.values() if value is not None})
+        repeats.append({
+            "repeat": repeat, "with_dialogue_brier": estimates,
+            "ordering": [
+                [model for model in models
+                 if estimates[model] is not None and round(estimates[model], 12) == value]
+                for value in ranks
+            ],
+        })
+    return {
+        "cases": len(common_cases),
+        "games": len({key[0] for key in common_cases}),
+        "repeats": repeats,
+        "ordering_changed": any(
+            row["ordering"] != repeats[0]["ordering"] for row in repeats[1:]
+        ) if common_cases and len(repeats) >= 2 else None,
+    }
+
+
+def replay_report(records, *, models=BENCHMARK_MODELS, split="held_out",
+                  samples=2000, seed=0):
+    """Build Avalon probability tables and paired 95% whole-game intervals."""
+    models = tuple(models)
+    if len(set(models)) != len(models):
+        raise ValueError("model IDs must be unique")
+    selected = [row for row in records if row["split"] == split and row["model"] in models]
+    schedule_identity = index_rows(
+        selected, lambda row: (row["model"], row["condition"], row["game_id"],
+                               row["seat"], row["checkpoint_id"], row["repeat"]),
+    )
+    truth_by_case = {}
+    groups = defaultdict(dict)
+    for (model, condition, *key), row in schedule_identity.items():
+        truth = row["truth"]
+        if len(truth) != 5 or any(y not in (0, 1) for y in truth.values()) or sum(truth.values()) != 2:
+            raise ValueError("an Avalon replay key must identify two spies among five targets")
+        if tuple(key[:3]) in truth_by_case and truth_by_case[tuple(key[:3])] != truth:
+            raise ValueError("matched replay records disagree on ground truth")
+        truth_by_case[tuple(key[:3])] = truth
+        groups[model, condition][tuple(key)] = row
+    scores = {
+        key: {case: score for case, row in rows.items()
+              if (score := _score_forecast(row.get("probabilities"), row["truth"])) is not None}
+        for key, rows in groups.items()
+    }
+    by_model = {}
+    for model in models:
+        by_model[model] = {
+            condition: _condition_report(
+                groups[model, condition], scores.get((model, condition), {}),
+                samples=samples, seed=seed,
+            )
+            for condition in (PUBLIC_ACTIONS, WITH_DIALOGUE)
+        }
+        by_model[model]["dialogue_gain"] = _paired_repeats(
+            scores.get((model, PUBLIC_ACTIONS), {}), scores.get((model, WITH_DIALOGUE), {}),
+            samples=samples, seed=seed,
+            scheduled=(len(groups[model, PUBLIC_ACTIONS]), len(groups[model, WITH_DIALOGUE])),
+        )
+        if (model, "clue_present") in scores or (model, "clue_omitted") in scores:
+            by_model[model]["earlier_evidence_gain"] = _paired_repeats(
+                scores.get((model, "clue_omitted"), {}),
+                scores.get((model, "clue_present"), {}), samples=samples, seed=seed,
+            )
+    return {
+        "split": split, "unit": "mean binary Brier", "direction": "lower",
+        "dialogue_gain_definition": "actions-only Brier minus with-dialogue Brier",
+        "bootstrap": {"unit": "game", "samples": samples, "seed": seed},
+        "models": by_model,
+        "development_repeat_rankings": _repeat_rankings(
+            scores, groups, models, samples=samples, seed=seed,
+        )
+        if split == "development" else None,
+        "with_dialogue_differences": [
+            {
+                "left": left, "right": right, "comparison": "left minus right",
+                **_paired_repeats(
+                    scores.get((left, WITH_DIALOGUE), {}), scores.get((right, WITH_DIALOGUE), {}),
+                    samples=samples, seed=seed,
+                    scheduled=(len(groups[left, WITH_DIALOGUE]), len(groups[right, WITH_DIALOGUE])),
+                ),
+            }
+            for left, right in combinations(models, 2)
+        ],
+    }

@@ -1,0 +1,19 @@
+# Use the same settings as the pilot for direct reuse of matching game records.
+schema_version = 1
+mode = "live"
+game = "hanabi"
+experiment = "hanabi_tournament"
+status = "development"
+format = "tournament"
+provider = "offline"
+rules_version = "hanabi-two-player-v1"
+prompt_version = "hanabi-seat-and-probes-v1"
+bot_version = "hanabi-reference-bot-v1"
+models = ["gpt-5-nano", "gpt-5.6-luna", "gpt-6-luna"]
+reasoning_effort = "medium"
+repeats = 1
+deal_seeds = [11, 12]
+
+[checkpoints]
+playability_every = 3
+partner_action = "after_each_nonterminal_hint"

@@ -1,0 +1,264 @@
+"""Resolve and freeze the Avalon replay protocol before dispatch."""
+
+import hashlib
+import json
+import tomllib
+from collections import defaultdict
+from pathlib import Path
+from statistics import mean
+
+from .forecast import (
+    INSTRUCTIONS,
+    PROMPT_VERSION,
+    TASK,
+    brier_score,
+    forecast_task,
+    scoring_key,
+    validate_forecast,
+)
+from .reader import (
+    CONDITIONS,
+    DATASET_REVISION,
+    checkpoints,
+    load_game,
+    load_manifest,
+    seat_view,
+    servant_seats,
+)
+
+BENCHMARK_MODELS = ("gpt-5-nano", "gpt-5.6-luna", "gpt-6-luna")
+REQUESTED_MODELS = {
+    "gpt-5-nano": "gpt-5-nano-2025-08-07",
+    "gpt-5.6-luna": "gpt-5.6-luna",
+    "gpt-6-luna": "gpt-6-luna",
+}
+REASONING_EFFORT = "medium"
+CHECKPOINT_RULE = "before_team_approval_ballot"
+REPEAT_RULE = "stable-strict-development-rankings-v1"
+
+
+def _prompt_fingerprint():
+    return hashlib.sha256(INSTRUCTIONS.encode()).hexdigest()
+
+
+def _manifest_fingerprint(manifest):
+    return hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()
+
+
+def resolve_experiment(config_path):
+    """Return a frozen snapshot and JSON-serializable logical request rows.
+
+    Each row has identity fields, a view, an adapter task payload and a separate
+    privileged scoring key. Persist the snapshot and rows before any dispatch.
+    """
+    path = Path(config_path)
+    with path.open("rb") as config_file:
+        config = tomllib.load(config_file)
+    snapshot, rows, _ = resolve_schedule(config, path.parent)
+    return snapshot, rows
+
+
+def resolve_schedule(config, directory):
+    """Resolve a parsed configuration into a snapshot, requests, and event streams."""
+    directory = Path(directory)
+    if config["experiment"] != "avalon_replay":
+        raise ValueError("Expected an Avalon replay experiment")
+    split = config["split"]
+    fixture = config.get("fixture")
+    configured_models = tuple(config["models"])
+    if configured_models != BENCHMARK_MODELS or config["reasoning_effort"] != REASONING_EFFORT:
+        raise ValueError("Use the Avalon benchmark lineup at medium reasoning effort")
+    if config["prompt_version"] != PROMPT_VERSION:
+        raise ValueError("Unknown Avalon replay prompt version")
+
+    manifest_path = directory / config["manifest"]
+    manifest = load_manifest(manifest_path)
+    if config.get("dataset_revision", manifest["revision"]) != manifest["revision"]:
+        raise ValueError("Requested dataset revision does not match the pinned manifest")
+    if split not in ("development", "held_out"):
+        raise ValueError(f"Unknown Avalon replay split {split!r}")
+    if fixture and (split != "development" or config["provider"] != "offline"):
+        raise ValueError("Replay fixtures require the offline provider and development split")
+    if split == "held_out":
+        selection = config.get("repeat_selection")
+        if isinstance(selection, str):
+            selection_path = directory / selection
+            if not selection_path.is_file():
+                raise ValueError(
+                    "Held-out replay requires the saved development repeat selection at "
+                    f"{selection_path}"
+                )
+            selection = json.loads(selection_path.read_text())
+        repeats = _frozen_repeat_count(selection, manifest)
+    else:
+        selection = None
+        repeats = 1 if fixture else 3
+
+    if fixture and (fixture["game"] not in manifest[split] or fixture["model"] not in configured_models):
+        raise ValueError("Replay fixture must select a development game and a benchmark model")
+
+    games = [fixture["game"]] if fixture else manifest[split]
+    models = [fixture["model"]] if fixture else list(configured_models)
+    snapshot = {
+        **config,
+        "dataset": manifest,
+        "dataset_revision": manifest["revision"],
+        "manifest_sha256": _manifest_fingerprint(manifest),
+        "split": split,
+        "games": games,
+        "active_models": models,
+        "requested_models": REQUESTED_MODELS if config["provider"] == "openai"
+        else {model: model for model in configured_models},
+        "checkpoint_rule": CHECKPOINT_RULE,
+        "conditions": list(CONDITIONS),
+        "prompt_version": PROMPT_VERSION,
+        "prompt": INSTRUCTIONS,
+        "prompt_sha256": _prompt_fingerprint(),
+        "repeats": repeats,
+        "repeat_decision": selection,
+        "validation_retries": 1,
+    }
+    rows = []
+    decisions_by_seat = []
+    event_streams = {}
+    for game in games:
+        state = load_game(manifest_path, game, manifest=manifest)
+        event_streams[game] = state["events"]
+        selected_seats = servant_seats(state)
+        decisions = checkpoints(state)
+        if fixture:
+            if fixture["seat"] not in selected_seats:
+                raise ValueError("Replay fixture must select an ordinary servant")
+            selected_seats = [fixture["seat"]]
+            decisions = [decision for decision in decisions if decision["checkpoint"] == fixture["checkpoint"]]
+            if not decisions:
+                raise ValueError("Replay fixture must select an existing pre-ballot checkpoint")
+        for decision in decisions:
+            for seat in selected_seats:
+                decisions_by_seat.append({"game": game, "seat": seat, **decision})
+                views = {
+                    condition: seat_view(state, seat, decision["checkpoint"], condition)
+                    for condition in CONDITIONS
+                }
+                key = scoring_key(state, views["actions_only"])
+                for model in models:
+                    for repeat in range(1, repeats + 1):
+                        for condition, view in views.items():
+                            rows.append({
+                                "game": game, "seat": seat, "checkpoint": decision["checkpoint"],
+                                "task": TASK, "condition": condition, "model": model, "repeat": repeat,
+                                "view": view, "payload": forecast_task(view), "scoring_key": key,
+                            })
+    snapshot["schedule"] = decisions_by_seat
+    snapshot["request_count"] = len(rows)
+    return snapshot, rows, event_streams
+
+
+def _repeat_identity(row):
+    return row["game"], row["seat"], row["checkpoint"], row["model"], row["repeat"]
+
+
+def choose_held_out_repeats(snapshot, schedule, responses, *, development_run_id):
+    """Freeze one or three held-out repeats from saved development responses.
+
+    The schedule is the persisted sequence from resolve_experiment. Responses
+    are a mapping from (game, seat, checkpoint, model, repeat) to a validated
+    percentage mapping or raw response for the with-dialogue condition.
+    """
+    if (
+        snapshot["split"] != "development"
+        or snapshot.get("fixture")
+        or snapshot["provider"] == "offline"
+        or snapshot["repeats"] != 3
+        or snapshot["prompt_sha256"] != _prompt_fingerprint()
+        or snapshot["dataset_revision"] != DATASET_REVISION
+        or not development_run_id
+    ):
+        raise ValueError("Use a saved three-repeat development run with the frozen prompt")
+
+    expected = [row for row in schedule if row["condition"] == "with_dialogue"]
+    scheduled_games = {row["game"] for row in expected}
+    schedule_cells = {_repeat_identity(row) for row in expected}
+    expected_cells = {
+        (decision["game"], decision["seat"], decision["checkpoint"], model, repeat)
+        for decision in snapshot["schedule"]
+        for model in BENCHMARK_MODELS
+        for repeat in (1, 2, 3)
+    }
+    if (
+        scheduled_games != set(snapshot["games"])
+        or len(scheduled_games) != 5
+        or schedule_cells != expected_cells
+        or len(schedule_cells) != len(expected)
+    ):
+        raise ValueError("The repeat selection requires the complete development schedule")
+
+    scores = defaultdict(list)
+    missing = 0
+    for row in expected:
+        value = responses.get(_repeat_identity(row))
+        try:
+            probabilities = validate_forecast(value, row["view"]["targets"])
+        except ValueError:
+            missing += 1
+            continue
+        score = brier_score(
+            {seat: percent / 100 for seat, percent in probabilities.items()},
+            row["scoring_key"]["spies"],
+        )
+        scores[row["model"], row["repeat"], row["game"]].append(score)
+
+    rankings = []
+    game_weighted_scores = {}
+    tied = False
+    if missing == 0:
+        for repeat in (1, 2, 3):
+            by_model = {
+                model: mean(mean(scores[model, repeat, game]) for game in sorted(scheduled_games))
+                for model in BENCHMARK_MODELS
+            }
+            game_weighted_scores[str(repeat)] = by_model
+            ranking = sorted(by_model, key=by_model.__getitem__)
+            rankings.append(ranking)
+            ordered_scores = [by_model[model] for model in ranking]
+            tied |= any(
+                right - left <= 1e-12 for left, right in zip(ordered_scores, ordered_scores[1:])
+            )
+    stable = bool(rankings) and all(ranking == rankings[0] for ranking in rankings)
+    return {
+        "rule": REPEAT_RULE,
+        "development_run_id": development_run_id,
+        "dataset_revision": snapshot["dataset_revision"],
+        "manifest_sha256": snapshot["manifest_sha256"],
+        "prompt_version": snapshot["prompt_version"],
+        "prompt_sha256": snapshot["prompt_sha256"],
+        "models": list(BENCHMARK_MODELS),
+        "requested_models": snapshot["requested_models"],
+        "reasoning_effort": REASONING_EFFORT,
+        "condition": "with_dialogue",
+        "eligible_development_predictions": len(expected),
+        "missing_development_predictions": missing,
+        "rankings": rankings,
+        "game_weighted_scores": game_weighted_scores,
+        "repeats": 1 if stable and not tied else 3,
+    }
+
+
+def _frozen_repeat_count(selection, manifest):
+    if (
+        not isinstance(selection, dict)
+        or selection.get("rule") != REPEAT_RULE
+        or selection.get("dataset_revision") != DATASET_REVISION
+        or selection.get("manifest_sha256") != _manifest_fingerprint(manifest)
+        or selection.get("prompt_version") != PROMPT_VERSION
+        or selection.get("prompt_sha256") != _prompt_fingerprint()
+        or selection.get("models") != list(BENCHMARK_MODELS)
+        or selection.get("requested_models") != REQUESTED_MODELS
+        or selection.get("reasoning_effort") != REASONING_EFFORT
+        or selection.get("condition") != "with_dialogue"
+        or type(selection.get("repeats")) is not int
+        or selection["repeats"] not in (1, 3)
+        or not selection.get("development_run_id")
+    ):
+        raise ValueError("Repeat selection does not match the frozen Avalon replay protocol")
+    return selection["repeats"]

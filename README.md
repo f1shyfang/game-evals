@@ -1,1 +1,48 @@
 # game-evals
+
+A Python benchmark runner for model decisions in incomplete-information games. Each run freezes its experiment in SQLite and records the exact seat-visible requests, attempts, responses, and offline scoring reports.
+
+## Run the recorded Avalon fixture
+
+From the checkout, use Python 3.11 or later on Linux or macOS.
+
+```sh
+python -m pip install -e .
+game-evals run experiments/avalon_replay.toml --stop-after 1
+game-evals inspect RUN_ID --game 1aKReQ --seat player-2 --checkpoint vote-9
+game-evals resume RUN_ID
+game-evals score RUN_ID
+game-evals score RUN_ID --bootstrap-seed 2
+```
+
+Replace `RUN_ID` with the ID printed by `run`. Both prompt conditions show the proposal at message 2. The dialogue prompt includes messages 3–8. The exclusive cutoff is message 9, where the ballot is revealed. The offline stub assigns 40% to each of the five other seats, giving a mean Brier score of 0.24 in each condition. Inspection shows the paired prompts, saved attempts, and both scoring passes.
+
+Use `--db PATH` before a subcommand or set `GAME_EVALS_DB` to select the database. The default is `.game-evals.sqlite3`. Use `resume` with the same database after Ctrl-C, a planned stop, or a service pause. A call interrupted before its outcome was saved is retained as an attempt with an unknown provider outcome. Retries share the original logical request.
+
+## Run the offline pilots
+
+```sh
+game-evals run experiments/runner_replay_development.toml
+game-evals run experiments/hanabi.toml
+game-evals run experiments/werewolf.toml
+game-evals run experiments/hanabi_tournament.toml
+```
+
+The full replay development schedule enumerates both servant seats and both conditions for every approval ballot across five pinned games, with three repeats per model. The live fixtures freeze initial deals, seat assignments, actions, and rules versions. Evaluator prompts use saved checkpoint views and complete independently of the acting sequence. Hanabi reports ordered pairings, both forecasts, and result coverage. Werewolf reports beliefs by role and seer knowledge, intentions and ballots, and outcomes on matched sets.
+
+The live Avalon profiles provide offline schedules and reporting for an external rules implementation. To execute one through the runner, supply an installed Python adapter as `adapter_module` in the TOML. Its `binding()` factory returns the game interface used by [live_games.py](src/game_evals/live_games.py).
+
+## Run paid experiments
+
+The optional `openai` install extra enables the Responses API adapter. Paid experiments require an OpenAI project credential with access to the configured models and a frozen pricing basis in TOML. Reports include requested and returned IDs, usage, and cost estimates for observed attempts.
+
+For the recorded replay, run `experiments/avalon_replay_dev.toml` first. After the development run finishes, save the `report.held_out_repeat_selection` object from the score output to `experiments/avalon_replay_repeat_selection.json`. The held-out experiment validates that the repeat selection matches its dataset, prompt, and model settings. Budget for 1,296 development requests and 960 or 2,880 held-out requests, before retries. Model comparisons require paid runs.
+
+Freeze the live sample sizes, discussion word limits, checkpoint rules, and deal schedules before collecting scored model results.
+
+## Run the tests
+
+```sh
+python -m pip install pytest
+python -m pytest
+```

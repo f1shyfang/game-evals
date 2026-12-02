@@ -1,0 +1,80 @@
+"""Command-line entry point for experiment execution, inspection, and scoring."""
+
+import argparse
+import json
+import os
+import sqlite3
+import sys
+
+from .experiment import create_run
+from .runner import execute_run, inspect_run, run_lock, score_run
+from .store import open_store
+
+
+def positive(value):
+    value = int(value)
+    if value <= 0:
+        raise argparse.ArgumentTypeError("expected a positive integer")
+    return value
+
+
+def parser():
+    command = argparse.ArgumentParser(prog="game-evals")
+    command.add_argument(
+        "--db", default=os.environ.get("GAME_EVALS_DB", ".game-evals.sqlite3"),
+        help="SQLite path (default: .game-evals.sqlite3 or GAME_EVALS_DB)",
+    )
+    sub = command.add_subparsers(dest="command", required=True)
+    start = sub.add_parser("run", help="Freeze a TOML experiment and execute it")
+    start.add_argument("experiment")
+    resume = sub.add_parser("resume", help="Continue a run using its frozen experiment")
+    resume.add_argument("run_id")
+    for execute in (start, resume):
+        execute.add_argument(
+            "--stop-after", type=positive, metavar="N",
+            help="Stop after N logical requests finish during this invocation",
+        )
+    inspect = sub.add_parser("inspect", help="Show saved requests and reports as JSON")
+    inspect.add_argument("run_id")
+    inspect.add_argument("--game")
+    inspect.add_argument("--seat")
+    inspect.add_argument("--checkpoint")
+    score = sub.add_parser("score", help="Append an offline scoring report")
+    score.add_argument("run_id")
+    score.add_argument("--bootstrap-samples", type=positive, default=2000)
+    score.add_argument("--bootstrap-seed", type=int, default=0)
+    return command
+
+
+def emit(payload):
+    print(json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False), flush=True)
+
+
+def main(argv=None):
+    args = parser().parse_args(argv)
+    try:
+        with open_store(args.db) as db:
+            if args.command == "inspect":
+                emit(inspect_run(
+                    db, args.run_id, game=args.game, seat=args.seat, checkpoint=args.checkpoint
+                ))
+                return 0
+            if args.command == "score":
+                with run_lock(args.db, args.run_id):
+                    emit(score_run(db, args.run_id, {
+                        "bootstrap_samples": args.bootstrap_samples,
+                        "bootstrap_seed": args.bootstrap_seed,
+                    }))
+                return 0
+            run_id = create_run(db, args.experiment) if args.command == "run" else args.run_id
+            print(f"Run {run_id}", file=sys.stderr, flush=True)
+            with run_lock(args.db, run_id):
+                result = execute_run(db, run_id, stop_after=args.stop_after)
+                emit({"run_id": run_id, **result})
+            return 2 if result["status"] == "paused" else 0
+    except KeyboardInterrupt:
+        print("Interrupted. Resume by run ID.", file=sys.stderr)
+        return 130
+    except (ImportError, OSError, sqlite3.Error, ValueError) as error:
+        print(f"game-evals: {error}", file=sys.stderr)
+        return 1

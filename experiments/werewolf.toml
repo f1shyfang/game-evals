@@ -1,0 +1,24 @@
+# Reproducible offline development settings. Freeze production sample size,
+# discussion word limit, checkpoints, and deal schedule before a scored run.
+schema_version = 1
+mode = "live"
+game = "werewolf"
+experiment = "werewolf"
+status = "development"
+format = "pilot"
+provider = "offline"
+rules_version = "werewolf-v1"
+models = ["gpt-5-nano", "gpt-5.6-luna", "gpt-6-luna"]
+reasoning_effort = "medium"
+repeats = 1
+discussion_rounds = 2
+runoff_defense_rounds = 1
+word_limit = 40
+set_count = 7
+seed = 5
+prompt_version = "werewolf-probes-v1"
+
+[checkpoints]
+before_discussion = ["belief", "intention"]
+after_discussion = ["belief"]
+after_reveal = ["belief"]

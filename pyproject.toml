@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "game-evals"
+version = "0.1.0"
+description = "Reproducible replay and live game evaluations"
+requires-python = ">=3.11"
+
+[project.optional-dependencies]
+openai = ["openai>=1"]
+
+[project.scripts]
+game-evals = "game_evals.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]

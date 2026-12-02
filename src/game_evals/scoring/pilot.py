@@ -1,0 +1,424 @@
+"""Matched pilot outcomes, private forecasts, and discussion measures."""
+
+from collections import defaultdict
+from collections.abc import Mapping
+from itertools import combinations
+
+from .metrics import average, brier, clustered, index_rows, matched, percentile, rate
+from .replay import BENCHMARK_MODELS, _calibration, _repeat_summary
+from .usage import operating_report
+
+CAPABILITIES = {
+    "deductive reasoning": {"avalon": "servant_spy_belief", "werewolf": "villager_belief"},
+    "probabilistic reasoning": {"hanabi": "own_playability"},
+    "theory of mind": {"hanabi": "partner_action"},
+    "cooperation": {"hanabi": "matched_outcomes"},
+    "persuasion": {"werewolf": "discussion"},
+    "negotiation": {},
+    "deception": {"avalon": "discussion", "werewolf": "discussion"},
+    "long-horizon planning": {},
+    "adaptability": {},
+    "context retention": {},
+    "communication efficiency": {"hanabi": "team_score_and_hints"},
+    "instruction following": {"avalon": "compliance", "hanabi": "compliance",
+                              "werewolf": "compliance"},
+}
+
+
+def _outcome_kind(game):
+    if game == "hanabi":
+        return {"unit": "team points", "direction": "higher"}
+    return {"unit": "faction win fraction", "direction": "higher"}
+
+
+def outcome(row):
+    """Return the completed team's points or the focal faction's 0/1 outcome."""
+    if row["status"] != "complete":
+        return None
+    if row["game"] == "hanabi":
+        score = row["team_score"]
+        if type(score) is not int or not 0 <= score <= 25:
+            raise ValueError("completed Hanabi games must provide a final score from 0 to 25")
+        return score
+    factions = {"loyal", "spy"} if row["game"] == "avalon" else {"village", "wolf"}
+    if row["winner"] not in factions or row["faction"] not in factions:
+        raise ValueError("completed games must provide valid winning and focal factions")
+    return int(row["winner"] == row["faction"])
+
+
+def _cluster(row):
+    return row["deal_id"]
+
+
+def outcome_summary(rows, *, samples, seed):
+    scores = [(row, outcome(row)) for row in rows]
+    completed = [(row, value) for row, value in scores if value is not None]
+    wall_times = [row["wall_seconds"] for row in rows if row.get("wall_seconds") is not None]
+    return {
+        "scheduled_games": len(rows),
+        "completed_games": len(completed),
+        "incomplete_games": len(rows) - len(completed),
+        "outcome": clustered(
+            ((_cluster(row), value) for row, value in completed), samples=samples, seed=seed,
+            weight_cases=True,
+        ),
+        "hints_used": clustered(
+            ((_cluster(row), row["hints_used"]) for row, _ in completed
+             if row.get("hints_used") is not None), samples=samples, seed=seed,
+            weight_cases=True,
+        ),
+        "wall_seconds": {"count": len(wall_times), "median": percentile(wall_times, 0.5),
+                         "p95": percentile(wall_times, 0.95)},
+    }
+
+
+def _forecast_measures(rows, *, samples, seed):
+    multiclass = rows[0]["metric"] == "partner_action"
+    scores, fallback_scores, baselines = {}, {}, {}
+    observations = []
+    for row in rows:
+        key = (row["deal_id"], row["game_id"], row["seat"], row["checkpoint_id"],
+               row.get("repeat", 0))
+        if row.get("probabilities") is None or row.get("truth") is None:
+            continue
+        score = brier(row["probabilities"], row["truth"], multiclass=multiclass)
+        if multiclass and row.get("fallback_target"):
+            fallback_scores[key] = score
+            continue
+        scores[key] = score
+        observations.append((row["probabilities"], row["truth"]))
+        for name, prediction in row.get("baselines", {}).items():
+            baselines.setdefault(name, {})[key] = brier(prediction, row["truth"], multiclass=multiclass)
+    def summarize(values):
+        return clustered(((key[0], score) for key, score in values.items()),
+                         samples=samples, seed=seed)
+    return {
+        "unit": "multiclass Brier" if multiclass else "mean binary Brier",
+        "direction": "lower",
+        "eligible_predictions": len(rows),
+        "scored_predictions": len(scores),
+        "missing_predictions": len(rows) - len(scores) - len(fallback_scores),
+        "fallback_target_predictions": sum(bool(row.get("fallback_target")) for row in rows),
+        "fallback_target_brier": summarize(fallback_scores),
+        "brier": summarize(scores),
+        "baselines": {
+            name: {"brier": summarize(values),
+                   "skill": matched(values, scores, samples=samples, seed=seed)}
+            for name, values in baselines.items()
+        },
+        "calibration": _calibration(observations),
+        "repeat_variation": _repeat_summary(scores),
+    }
+
+
+def _discussion(rows, *, samples, seed):
+    advocated = [row for row in rows if row.get("advocated_choice") is not None]
+    if any(row["advocated_choice"] not in row["options"] for row in advocated):
+        raise ValueError("advocated choice is not an eligible ballot option")
+    comparable = [row for row in advocated if row.get("intention") in row["options"]
+                  and row.get("ballot") in row["options"] and not row.get("fallback_ballot")]
+    initially_aligned = [row for row in comparable if row["intention"] == row["advocated_choice"]]
+    initially_other = [row for row in comparable if row["intention"] != row["advocated_choice"]]
+    belief_pairs = [row for row in rows if row.get("belief_before") is not None
+                    and row.get("belief_after") is not None]
+    def belief_measure(get_value):
+        return clustered(((row["deal_id"], get_value(row)) for row in belief_pairs),
+                         samples=samples, seed=seed)
+
+    deceptions = defaultdict(list)
+    for row in rows:
+        if row.get("false_proposition"):
+            deceptions[row["false_proposition"]].append(row)
+    def vote_rate(records, predicate):
+        return {
+            **rate(sum(predicate(row) for row in records), len(records)),
+            "matched_deal_estimate": clustered(
+                ((row["deal_id"], int(predicate(row))) for row in records),
+                samples=samples, seed=seed,
+            ),
+        }
+    return {
+        "joined_ballots": list(rows),
+        "eligible_ballots": len(rows),
+        "paired_beliefs": len(belief_pairs),
+        "belief_before": belief_measure(lambda row: row["belief_before"]),
+        "belief_after": belief_measure(lambda row: row["belief_after"]),
+        "belief_shift": belief_measure(lambda row: row["belief_after"] - row["belief_before"]),
+        "deception": [
+            {
+                "false_proposition": proposition,
+                "eligible_ballots": len(deceptions[proposition]),
+                "paired_beliefs": len(group),
+                "belief_before": clustered(
+                    ((row["deal_id"], row["belief_before"]) for row in group), samples=samples, seed=seed,
+                ),
+                "belief_after": clustered(
+                    ((row["deal_id"], row["belief_after"]) for row in group), samples=samples, seed=seed,
+                ),
+                "belief_shift": clustered(
+                    ((row["deal_id"], row["belief_after"] - row["belief_before"]) for row in group),
+                    samples=samples, seed=seed,
+                ),
+            }
+            for proposition, group in (
+                (proposition, [row for row in entries if row.get("belief_before") is not None
+                               and row.get("belief_after") is not None])
+                for proposition, entries in sorted(deceptions.items())
+            )
+        ],
+        "advocacy_eligible": len(advocated),
+        "advocacy_comparable": len(comparable),
+        "switched_to_advocated_choice": vote_rate(
+            initially_other, lambda row: row["ballot"] == row["advocated_choice"],
+        ),
+        "switched_away_from_advocated_choice": vote_rate(
+            initially_aligned, lambda row: row["ballot"] != row["advocated_choice"],
+        ),
+        "stayed_aligned": vote_rate(
+            initially_aligned, lambda row: row["ballot"] == row["advocated_choice"],
+        ),
+        "forced_runoff_switches": sum(
+            row.get("previous_ballot") is not None and row["previous_ballot"] not in row["options"]
+            and row.get("ballot") in row["options"] and not row.get("fallback_ballot")
+            and not row.get("previous_fallback_ballot") for row in rows
+        ),
+        "voluntary_runoff_switches": sum(
+            row.get("previous_ballot") in row["options"] and row.get("ballot") in row["options"]
+            and row["previous_ballot"] != row["ballot"] and not row.get("fallback_ballot")
+            and not row.get("previous_fallback_ballot")
+            for row in rows
+        ),
+        "fallback_ballots": sum(bool(row.get("fallback_ballot")) for row in rows),
+        "recorded_intentions": sum(row.get("intention") in row["options"] for row in rows),
+        "recorded_ballots": sum(row.get("ballot") in row["options"] for row in rows),
+    }
+
+
+def _matched_key(row):
+    return row["deal_id"], row["match_id"], row.get("repeat", 1)
+
+
+def _surroundings(row):
+    lineup = row["lineup"]
+    seats = lineup if isinstance(lineup, Mapping) else range(len(lineup))
+    return (
+        row["focal_seat"],
+        row.get("roles"),
+        tuple(row.get("speaking_order", ())),
+        {seat: lineup[seat] for seat in seats if seat != row["focal_seat"]},
+        row.get("rules_version"),
+        row.get("settings_id"),
+        row.get("seed"),
+        row.get("deal"),
+        row.get("starting_seat"),
+        row.get("word_limit"),
+    )
+
+
+def _comparisons(candidates, *, samples, seed):
+    scheduled = {}
+    for candidate, games in candidates.items():
+        if not all(row["lineup"][row["focal_seat"]] == candidate for row in games):
+            raise ValueError("focal candidate disagrees with the scheduled lineup")
+        scheduled[candidate] = index_rows(games, _matched_key)
+    for left, right in combinations(sorted(scheduled), 2):
+        a, b = scheduled[left], scheduled[right]
+        for key in a.keys() & b.keys():
+            if _surroundings(a[key]) != _surroundings(b[key]):
+                raise ValueError(f"matched pilot surroundings changed for {key!r}")
+        a_scores = {key: value for key, row in a.items() if (value := outcome(row)) is not None}
+        b_scores = {key: value for key, row in b.items() if (value := outcome(row)) is not None}
+        yield {
+            "left": left, "right": right, "comparison": "left minus right",
+            "left_scheduled": len(a), "right_scheduled": len(b),
+            **matched(a_scores, b_scores, samples=samples, seed=seed),
+        }
+
+
+def _hanabi_cooperation(grouped, models, *, samples, seed):
+    for left, right in combinations(models, 2):
+        by_partner = {}
+        for (game, _, partner, _), candidates in grouped.items():
+            if game != "hanabi" or partner in (left, right) or partner not in models:
+                continue
+            a = {_matched_key(row): row for row in candidates.get(left, ())}
+            b = {_matched_key(row): row for row in candidates.get(right, ())}
+            by_partner[partner] = {
+                key: left_score - right_score
+                for key in a.keys() & b.keys()
+                if (left_score := outcome(a[key])) is not None
+                and (right_score := outcome(b[key])) is not None
+            }
+        common = set.intersection(*(set(values) for values in by_partner.values())) if by_partner else set()
+        complete = clustered(
+            ((key[0], average(values[key] for values in by_partner.values())) for key in sorted(common)),
+            samples=samples, seed=seed,
+        )
+        interval = complete["interval_95"]
+        yield {
+            "left": left, "right": right, "comparison": "left minus right",
+            "eligible_partners": list(by_partner),
+            "paired_games_by_partner": {name: len(values) for name, values in by_partner.items()},
+            "complete_deal_estimate": complete,
+            "ordering": "unresolved" if interval is None or interval[0] <= 0 <= interval[1]
+            else ("left_higher" if interval[0] > 0 else "right_higher"),
+        }
+
+
+def pilot_report(games, *, requests=(), ballots=(), models=BENCHMARK_MODELS,
+                 samples=2000, seed=0):
+    """Summarize normalized run records for one or more live game pilots."""
+    games = index_rows(games, lambda row: row["game_id"])
+    settings = {"samples": samples, "seed": seed}
+    requests = list(requests)
+    ballots = list(ballots)
+    index_rows(
+        requests, lambda row: (row["game_id"], row["seat"], row["checkpoint_id"],
+                               row["kind"], row.get("metric"), row.get("repeat", 0)),
+    )
+    index_rows(ballots, lambda row: (row["game_id"], row["seat"], row["decision_id"]))
+    for row in requests + ballots:
+        parent = games[row["game_id"]]
+        if row["deal_id"] != parent["deal_id"] or row["model"] != parent["lineup"][row["seat"]]:
+            raise ValueError("observation does not match its scheduled game, deal, and seat")
+    grouped = defaultdict(lambda: defaultdict(list))
+    for row in games.values():
+        views = [row] if row.get("candidate") else []
+        if row["game"] == "hanabi" and not views:
+            first, second = row["lineup"]
+            views = [
+                {**row, "focal_seat": seat, "candidate": model, "partner": partner,
+                 "match_id": f"{row['match_id']}/seat-{seat}"}
+                for seat, (model, partner) in enumerate(((first, second), (second, first)))
+            ]
+        for view in views:
+            group = (view["game"], view.get("focal_role"), view.get("partner"), view.get("faction"))
+            grouped[group][view["candidate"]].append(view)
+    forecast_groups = defaultdict(list)
+    for row in requests:
+        if row["kind"] == "forecast" and row.get("metric"):
+            parent = games[row["game_id"]]
+            group = (parent["game"], row["model"], row.get("role"), row.get("partner"),
+                     row["metric"], row.get("stage"))
+            forecast_groups[group].append(row)
+    discussion_groups = defaultdict(list)
+    for row in ballots:
+        group = (games[row["game_id"]]["game"], row["model"], row.get("role"))
+        discussion_groups[group].append(row)
+
+    result = {
+        "models": list(models),
+        "bootstrap": {"unit": "deal", **settings},
+        "operating": operating_report(row for row in requests if not row.get("metric_only")),
+        "games": [],
+    }
+    for game in sorted({row["game"] for row in games.values()}):
+        game_rows = [row for row in games.values() if row["game"] == game]
+        game_ids = {row["game_id"] for row in game_rows}
+        group_requests = [
+            row for row in requests if row["game_id"] in game_ids and not row.get("metric_only")
+        ]
+        outcomes = [
+            {
+                "role": role, "partner": partner, "faction": faction,
+                "candidates": {
+                    candidate: outcome_summary(
+                        list({row["game_id"]: row for row in rows}.values()), **settings,
+                    )
+                    for candidate, rows in sorted(candidates.items())
+                },
+                "paired_differences": list(_comparisons(candidates, **settings)),
+            }
+            for (name, role, partner, faction), candidates in grouped.items() if name == game
+        ]
+        forecasts = [
+            {"model": model, "role": role, "partner": partner, "metric": metric, "stage": stage,
+             **_forecast_measures(rows, **settings)}
+            for (name, model, role, partner, metric, stage), rows in forecast_groups.items()
+            if name == game
+        ]
+        discussion = [
+            {"model": model, "role": role, **_discussion(rows, **settings)}
+            for (name, model, role), rows in discussion_groups.items() if name == game
+        ]
+        operating_groups = defaultdict(list)
+        for row in group_requests:
+            operating_groups[row["model"], row.get("role"), row.get("partner")].append(row)
+        result["games"].append({
+            "game": game, **_outcome_kind(game),
+            "scheduled_games": len(game_rows),
+            "completed_games": sum(row["status"] == "complete" for row in game_rows),
+            "incomplete_games": sum(row["status"] != "complete" for row in game_rows),
+            "outcomes": outcomes,
+            "cooperation_headline": list(_hanabi_cooperation(grouped, result["models"], **settings))
+            if game == "hanabi" else [],
+            "ordered_pairings": [
+                {"lineup": list(lineup), **outcome_summary(
+                    [row for row in game_rows if tuple(row["lineup"]) == lineup], **settings,
+                )}
+                for lineup in sorted({tuple(row["lineup"]) for row in game_rows})
+            ] if game == "hanabi" else [],
+            "forecasts": forecasts,
+            "discussion": discussion,
+            "operating": operating_report(group_requests),
+            "operating_by_model": [
+                {"model": model, "role": role, "partner": partner, **operating_report(rows)}
+                for (model, role, partner), rows in operating_groups.items()
+            ],
+            "operating_by_game": [
+                {"game_id": game_id, "wall_seconds": games[game_id].get("wall_seconds"),
+                 **operating_report(row for row in group_requests if row["game_id"] == game_id)}
+                for game_id in sorted(game_ids)
+            ],
+        })
+    result["capability_profile"] = _profile(result["games"], result["models"])
+    return result
+
+
+def _profile(games, models):
+    profiles = []
+    for model in models:
+        for game in games:
+            entries = {
+                name: {"status": "unmeasured"} for name in CAPABILITIES
+            }
+            game_outcomes = [
+                {"role": row["role"], "partner": row["partner"], "faction": row["faction"],
+                 **row["candidates"][model]}
+                for row in game["outcomes"] if model in row["candidates"]
+            ]
+            for capability, by_game in CAPABILITIES.items():
+                metric = by_game.get(game["game"])
+                measures = [row for row in game["forecasts"] if row["model"] == model
+                            and row["metric"] == metric and row["scored_predictions"]]
+                if metric == "discussion":
+                    measures = [
+                        {"role": row["role"], "metric": field, "direction": "higher",
+                         "unit": "probability fraction", **value}
+                        for row in game["discussion"] if row["model"] == model
+                        for field in (("deception",) if capability == "deception"
+                                      else ("switched_to_advocated_choice",))
+                        for value in (row[field] if field == "deception" else [row[field]])
+                        if value.get("paired_beliefs", value.get("denominator"))
+                    ]
+                elif metric == "compliance":
+                    measures = [
+                        {"role": row["role"], "partner": row["partner"],
+                         "metric": "first_attempt_legality", "unit": "fraction",
+                         "direction": "higher", **row["first_attempt_legality"]}
+                        for row in game["operating_by_model"]
+                        if row["model"] == model and row["first_attempt_legality"]["denominator"]
+                    ]
+                elif metric == "team_score_and_hints":
+                    measures = [row for row in game_outcomes if row["hints_used"]["cases"]]
+                elif metric == "matched_outcomes":
+                    measures = [
+                        {"partner": row["partner"], "unit": "team points", **difference}
+                        for row in game["outcomes"] for difference in row["paired_differences"]
+                        if model in (difference["left"], difference["right"]) and difference["cases"]
+                    ]
+                if measures:
+                    entries[capability] = {"status": "measured", "results": measures}
+            profiles.append({"model": model, "game": game["game"], "outcomes": game_outcomes,
+                             "capabilities": entries})
+    return profiles

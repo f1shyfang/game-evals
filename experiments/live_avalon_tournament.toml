@@ -1,0 +1,10 @@
+# Offline reporting profile for externally supplied five-seat games.
+rules_source = "external"
+status = "development"
+experiment = "live_avalon_tournament"
+models = ["gpt-5-nano", "gpt-5.6-luna", "gpt-6-luna"]
+reasoning_effort = "medium"
+checkpoints = ["before_discussion", "after_discussion"]
+compared_factions = ["loyal", "spy"]
+loyal_compositions = ["AAA", "AAB", "ABB", "BBB"]
+spy_compositions = ["AA", "AB", "BB"]
