@@ -84,6 +84,16 @@ The held-out experiment validates that the repeat selection matches its dataset,
 
 Freeze the live sample sizes, discussion word limits, checkpoint rules, and deal schedules before collecting scored model results.
 
+## Export a score table
+
+Use the numeric report ID returned by `score` or `score-hanabi-tournament` to export recorded Avalon, two-player Hanabi tournament, or five-player Avalon tournament results.
+
+```sh
+game-evals --db results.sqlite3 export-report REPORT_ID > scores.md
+```
+
+The Markdown includes the run ID, scorer version, scoring settings and evidence source. Re-exporting the same report reads the saved estimates and intervals, including after a later scoring pass. Offline fixtures carry an explicit label. An em dash marks unavailable values, including intervals that a single deal cannot support.
+
 ## Compare saved pilot reports
 
 Run the pilots in the same database and score each run. Pass the numeric report IDs from those scoring passes to `profile`. For example, if the reports are numbered 1 through 4:

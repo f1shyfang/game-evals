@@ -51,6 +51,8 @@ def parser():
         scorer.add_argument("--bootstrap-seed", type=int, default=0)
     profile = sub.add_parser("profile", help="Combine saved pilot scoring reports by model and game")
     profile.add_argument("report_ids", type=positive, nargs="+", metavar="REPORT_ID")
+    export = sub.add_parser("export-report", help="Print a saved scoring report as Markdown")
+    export.add_argument("report_id", type=positive)
     selection = sub.add_parser(
         "export-repeat-selection", help="Save a development report’s held-out repeat decision",
     )
@@ -67,6 +69,10 @@ def main(argv=None):
     args = parser().parse_args(argv)
     try:
         with open_store(args.db) as db:
+            if args.command == "export-report":
+                from .markdown_report import render_score_report
+                sys.stdout.write(render_score_report(db, args.report_id))
+                return 0
             if args.command == "profile":
                 from .profile import build_profile
                 emit(build_profile(db, args.report_ids))

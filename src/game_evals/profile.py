@@ -4,7 +4,7 @@ from .replay.forecast import TASK as REPLAY_TASK
 from .replay.reader import CLUE_CONDITIONS
 from .scoring.pilot import CAPABILITIES
 from .scoring.replay import PUBLIC_ACTIONS, WITH_DIALOGUE
-from .store import decoded
+from .saved_report import evidence_metadata, load_score_report
 
 PILOTS = ("avalon_replay", "avalon", "hanabi", "werewolf")
 REPLAY_CONDITIONS = (PUBLIC_ACTIONS, WITH_DIALOGUE, *CLUE_CONDITIONS)
@@ -32,30 +32,7 @@ def _source(row):
     if snapshot.get("format", "pilot") != "pilot" or report.get("format", "pilot") != "pilot":
         raise ValueError(f"Report {row['id']} uses a tournament or another non-pilot format")
 
-    metadata, conflicts = {}, {}
-    for key in ("provider", "split", "status"):
-        frozen, scored = snapshot.get(key), report.get(key)
-        if frozen is not None and scored is not None and frozen != scored:
-            conflicts[key] = {"snapshot": frozen, "report": scored}
-            metadata[key] = None
-        else:
-            metadata[key] = frozen if frozen is not None else scored
-
-    if "offline" in (snapshot.get("provider"), report.get("provider")) or (
-        pilot == "avalon_replay" and snapshot.get("fixture")
-    ):
-        kind = "offline"
-    elif any(
-        record.get(key) == "development"
-        for record in (snapshot, report) for key in ("split", "status")
-    ):
-        kind = "development"
-    elif not conflicts and metadata["provider"] == "openai" and (
-        pilot != "avalon_replay" or metadata["split"] == "held_out"
-    ):
-        kind = "candidate"
-    else:
-        kind = "unknown"
+    metadata, conflicts, kind = evidence_metadata(snapshot, report)
     return {
         "report_id": row["id"], "run_id": row["run_id"], "created": row["created"],
         "pilot": pilot, **metadata, "evidence_kind": kind,
@@ -291,21 +268,8 @@ def build_profile(db, report_ids):
 
     sources, models = {}, {}
     for report_id in report_ids:
-        stored = db.execute(
-            """SELECT reports.*, runs.snapshot FROM reports
-               JOIN runs ON runs.id=reports.run_id WHERE reports.id=?""", (report_id,),
-        ).fetchone()
-        if stored is None:
-            raise ValueError(f"Unknown scoring report ID {report_id}")
-        row = decoded(stored, "report", "settings", "snapshot")
+        row = load_score_report(db, report_id)
         snapshot, report = row["snapshot"], row["report"]
-        # The original Avalon fixture stored its configuration under "replay".
-        if snapshot.get("mode") == "replay" and row["scorer_version"] == "avalon-replay-scorer-v1":
-            legacy_replay = snapshot.get("replay")
-            if legacy_replay is not None:
-                snapshot = row["snapshot"] = {
-                    "experiment": "avalon_replay", **legacy_replay, **snapshot,
-                }
         source = sources[str(report_id)] = _source(row)
         requested = _requested_models(db, row)
         returned_model_origin = source["provider"]
