@@ -1,4 +1,4 @@
-"""Benchmark schedules and offline scoring for externally supplied live Avalon records."""
+"""Matched schedules and offline scoring for live Avalon."""
 
 from .outcomes import (
     focal_spy_suspicion,

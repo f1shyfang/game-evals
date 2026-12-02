@@ -23,6 +23,8 @@ Use `--db PATH` before a subcommand or set `GAME_EVALS_DB` to select the databas
 
 ```sh
 game-evals run experiments/runner_replay_development.toml
+game-evals run experiments/live_avalon.toml
+game-evals run experiments/live_avalon_tournament.toml
 game-evals run experiments/hanabi.toml
 game-evals run experiments/werewolf.toml
 game-evals run experiments/hanabi_tournament.toml
@@ -30,7 +32,7 @@ game-evals run experiments/hanabi_tournament.toml
 
 The full replay development schedule enumerates both servant seats and both conditions for every approval ballot across five pinned games, with three repeats per model. The live fixtures freeze initial deals, seat assignments, actions, and rules versions. Evaluator prompts use saved checkpoint views and complete independently of the acting sequence. Hanabi reports ordered pairings, both forecasts, and result coverage. Werewolf reports beliefs by role and seer knowledge, intentions and ballots, and outcomes on matched sets.
 
-The live Avalon profiles provide offline schedules and reporting for an external rules implementation. To execute one through the runner, supply an installed Python adapter as `adapter_module` in the TOML. Its `binding()` factory returns the game interface used by [live_games.py](src/game_evals/live_games.py).
+The native six-seat Avalon pilot runs 108 matched games across six deals. The five-seat tournament runs 180 games across five deals, varying loyal and spy lineups separately. Both development profiles use two discussion rounds of up to 40 words per speaker per round. Score a run with `game-evals score RUN_ID` to join private beliefs and vote intentions to public ballots and faction outcomes. The offline adapter supplies deterministic actions and forecasts for verifying the pipeline. To run an alternate rules implementation, set `adapter_module` to a Python module exposing a `binding()` factory.
 
 ## Run paid experiments
 

@@ -172,8 +172,12 @@ def binding(snapshot):
         return Hanabi()
     if name == "werewolf":
         return Werewolf()
-    if name == "avalon" and snapshot.get("adapter_module"):
-        return importlib.import_module(snapshot["adapter_module"]).binding()
+    if name == "avalon":
+        if snapshot.get("adapter_module"):
+            return importlib.import_module(snapshot["adapter_module"]).binding()
+        from .games.avalon.binding import Avalon
+
+        return Avalon()
     raise ValueError("No live game adapter configured for " + name)
 
 

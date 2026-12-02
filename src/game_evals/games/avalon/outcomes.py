@@ -89,6 +89,7 @@ def pilot_outcomes(schedule, winners, *, samples: int = 2000, seed: int = 0):
                 "faction": faction,
                 "models": [left, right],
                 "matched_games": len(rows),
+                "incomplete_pairs": sum(row["difference"] is None for row in rows),
                 "difference": _measure(rows, lambda row: row["difference"], samples, seed),
             }
             for (role, faction, left, right), rows in sorted(comparisons.items())
@@ -109,13 +110,35 @@ def proposal_metrics(rows, *, samples: int = 2000, seed: int = 0):
         def measure(field):
             return _measure(group, field, samples, seed)
 
+        checkpoints = {}
+        for checkpoint in (BEFORE, AFTER):
+            eligible = [row for row in group if checkpoint in row.get("eligible_beliefs", (BEFORE, AFTER))]
+            checkpoints[checkpoint] = {
+                "eligible": len(eligible),
+                "missing": sum(not row["beliefs"][checkpoint]["scored"] for row in eligible),
+                "brier": _measure(eligible, lambda row: row["beliefs"][checkpoint]["brier"], samples, seed),
+                "uniform_brier": _measure(
+                    eligible, lambda row: row["beliefs"][checkpoint]["uniform_brier"], samples, seed,
+                ),
+                "quest_brier": _measure(
+                    eligible, lambda row: row["beliefs"][checkpoint]["quest_brier"], samples, seed,
+                ),
+                "uniform_gain": _measure(eligible, lambda row: _difference(
+                    row["beliefs"][checkpoint]["uniform_brier"], row["beliefs"][checkpoint]["brier"],
+                ), samples, seed),
+                "quest_gain": _measure(eligible, lambda row: _difference(
+                    row["beliefs"][checkpoint]["quest_brier"], row["beliefs"][checkpoint]["brier"],
+                ), samples, seed),
+            }
+        intentions = [row for row in group if row.get("eligible_intention", True)]
         reports.append({
             "model": model,
             "role": role,
             "faction": faction,
             "focal": focal,
             "eligible": len(group),
-            "missing_intentions": sum(row["intention"] is None for row in group),
+            "eligible_intentions": len(intentions),
+            "missing_intentions": sum(row["intention"] is None for row in intentions),
             "missing_votes": sum(row["vote"] is None for row in group),
             "fallback_votes": sum(row["fallback_vote"] for row in group),
             "vote_switch_rate": measure(lambda row: row["switched"]),
@@ -130,21 +153,10 @@ def proposal_metrics(rows, *, samples: int = 2000, seed: int = 0):
             "spy_team_approval_rate": measure(
                 lambda row: row["vote"] if row["team_contains_spy"] else None
             ),
-            "checkpoints": {
-                checkpoint: {
-                    "missing": sum(not row["beliefs"][checkpoint]["scored"] for row in group),
-                    "brier": measure(lambda row: row["beliefs"][checkpoint]["brier"]),
-                    "uniform_gain": measure(lambda row: _difference(
-                        row["beliefs"][checkpoint]["uniform_brier"],
-                        row["beliefs"][checkpoint]["brier"],
-                    )),
-                    "quest_gain": measure(lambda row: _difference(
-                        row["beliefs"][checkpoint]["quest_brier"],
-                        row["beliefs"][checkpoint]["brier"],
-                    )),
-                }
-                for checkpoint in (BEFORE, AFTER)
-            },
+            "checkpoints": checkpoints,
+            "discussion_gain": measure(lambda row: _difference(
+                row["beliefs"][BEFORE]["brier"], row["beliefs"][AFTER]["brier"],
+            )),
         })
     return reports
 
@@ -167,6 +179,7 @@ def focal_spy_suspicion(schedule, rows, *, samples: int = 2000, seed: int = 0):
             BEFORE: beliefs[BEFORE],
             AFTER: beliefs[AFTER],
             "shift": _difference(beliefs[AFTER], beliefs[BEFORE]),
+            "eligible_pair": {BEFORE, AFTER} <= set(row.get("eligible_beliefs", (BEFORE, AFTER))),
             "team_approval": row["vote"] if row["team_contains_spy"] else None,
         })
     return [
@@ -175,6 +188,8 @@ def focal_spy_suspicion(schedule, rows, *, samples: int = 2000, seed: int = 0):
             "focal_role": role,
             "observer_role": observer_role,
             "eligible": len(group),
+            "eligible_pairs": sum(row["eligible_pair"] for row in group),
+            "missing_pairs": sum(row["eligible_pair"] and row["shift"] is None for row in group),
             "before": _measure(group, lambda row: row[BEFORE], samples, seed),
             "after": _measure(group, lambda row: row[AFTER], samples, seed),
             "shift": _measure(group, lambda row: row["shift"], samples, seed),
@@ -248,6 +263,7 @@ def tournament_outcomes(schedule, winners, *, samples: int = 2000, seed: int = 0
         }
         if "A" in composition and "B" in composition:
             report["eligible_matched_sets"] = len(group)
+            report["incomplete_matched_sets"] = sum(row["difference_pp"] is None for row in group)
             for field in (
                 "matched_win", "first_reference", "last_reference",
                 "weighted_reference", "difference_pp",

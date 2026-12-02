@@ -1,10 +1,19 @@
-# Offline reporting profile for externally supplied six-seat games.
-rules_source = "external"
+# Reproducible offline development settings for the six-seat pilot.
+schema_version = 1
+mode = "live"
+game = "avalon"
 status = "development"
 experiment = "live_avalon"
+format = "pilot"
+provider = "offline"
+rules_version = "avalon-v1"
+prompt_version = "avalon-seat-and-probes-v1"
 models = ["gpt-5-nano", "gpt-5.6-luna", "gpt-6-luna"]
 reasoning_effort = "medium"
+repeats = 1
+deal_seeds = [31, 32, 33, 34, 35, 36]
 checkpoints = ["before_discussion", "after_discussion"]
 pre_discussion_tasks = ["spy_beliefs", "vote_intention"]
 post_discussion_tasks = ["spy_beliefs"]
 discussion_rounds = 2
+word_limit = 40
