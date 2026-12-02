@@ -7,7 +7,7 @@ from random import Random
 from statistics import mean
 from typing import Any
 
-from ...scoring.metrics import calibration_bins, clustered, percentile
+from ...scoring.metrics import calibration_bins, clustered, matched_scheduled, percentile
 from .probes import AFTER, BEFORE
 
 
@@ -209,6 +209,47 @@ def focal_spy_suspicion(schedule, rows, *, samples: int = 2000, seed: int = 0):
         }
         for (model, role, observer_role), group in sorted(groups.items())
     ]
+
+
+def matched_opening_suspicion(schedule, rows, *, samples: int = 2000, seed: int = 0):
+    """Compare left-minus-right shifts in loyal observers' spy probability for p1.
+
+    Each scheduled loyal seat contributes an opportunity even if either forecast is missing.
+    """
+    opening = {
+        (row["game_id"], row["seat"], row["role"]): row for row in rows
+        if row["proposal_id"] == "p1" and row["faction"] == "loyal"
+        and {BEFORE, AFTER} <= set(row["eligible_beliefs"])
+    }
+    groups = defaultdict(lambda: defaultdict(dict))
+    for game in schedule:
+        focal = game["focal_seat"]
+        spies = game["spy_seats"]
+        if focal not in spies:
+            continue
+        for seat, role in enumerate(game["roles"]):
+            if seat in spies:
+                continue
+            key = game["deal_id"], game["match_id"], game.get("repeat", 1), seat
+            row = opening.get((game["game_id"], seat, role))
+            shift = None
+            if row is not None:
+                beliefs = row["spy_suspicion"][str(focal)]
+                shift = _difference(beliefs[AFTER], beliefs[BEFORE])
+            groups[game["focal_role"], role][game["candidate"]][key] = shift
+
+    comparisons = []
+    for (focal_role, observer_role), candidates in sorted(groups.items()):
+        for left, right in combinations(sorted(candidates), 2):
+            a, b = candidates[left], candidates[right]
+            comparisons.append({
+                "focal_role": focal_role,
+                "observer_role": observer_role,
+                "left": left,
+                "right": right,
+                **matched_scheduled(a, b, samples=samples, seed=seed),
+            })
+    return comparisons
 
 
 def _matchup(game):

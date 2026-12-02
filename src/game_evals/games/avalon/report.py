@@ -12,6 +12,7 @@ from ...scoring.tournament import avalon_tournament_report
 from .engine import SPY_ROLES
 from .outcomes import (
     focal_spy_suspicion,
+    matched_opening_suspicion,
     pilot_outcomes,
     proposal_metrics,
     tournament_field_scores,
@@ -234,9 +235,13 @@ def score(db, run_id, snapshot, settings):
         winners = {game["game_id"]: game["winner"] for game in games}
         suspicion = focal_spy_suspicion(games, proposals, **options)
         report = pilot_report(games, requests=records, models=models, **options)
-        report.update(pilot_outcomes(games, winners, **options), focal_spy_suspicion=suspicion)
+        report.update(
+            pilot_outcomes(games, winners, **options),
+            focal_spy_suspicion=suspicion,
+            matched_opening_suspicion=matched_opening_suspicion(games, proposals, **options),
+        )
         _capabilities(report, metrics, suspicion)
-        scorer_version = "avalon-live-scorer-v4"
+        scorer_version = "avalon-live-scorer-v7"
 
     report.update(
         game="avalon", format=snapshot.get("format", "pilot"), game_results=games,

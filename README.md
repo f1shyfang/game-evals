@@ -67,6 +67,8 @@ Set `partner_history_probe = true` at the top of a Hanabi experiment to measure 
 
 Werewolf reveal reports compare beliefs about surviving targets across consecutive checkpoints. They identify the revealed faction, any intervening public ballot and any new private seer check, and report changes by observer role. These changes describe the full interval between forecasts.
 
+Avalon and Werewolf pilot reports compare changes in suspicion of the focal spy or wolf during the opening discussion. For each candidate pair, the scorer matches the same observer seat on the same starting setup and repeat. It compares the two before-to-after changes in probability, groups observers by role, and weights deals equally. The reports show forecast coverage and deal-based uncertainty. The estimate describes what happened across the full discussion when the focal candidate changed.
+
 The Werewolf fixture uses `[advocated_choices]` to designate ballot targets before play. Reports count voters who switched toward or away from each target and those who stayed aligned. They disclose missing intentions, fallback ballots and unavailable runoff targets. The choices are private to the scorer. A switch describes the voter's response across the whole discussion. Establishing a speaker's persuasiveness would require evidence about that speaker's contribution.
 
 To measure live outcome consistency, set `repeats` in the experiment TOML. The scorer groups games that started from the same setup and reports how much their outcomes varied. Repeated live games can produce different speeches, moves, and histories.

@@ -1,6 +1,7 @@
 """Render the Werewolf evidence for one model and saved scoring pass."""
 
 from .markdown_common import interval, number, table
+from .markdown_suspicion import opening_suspicion
 from .markdown_pilot_werewolf import (
     BELIEF_METRICS,
     MATCHED_COLUMNS,
@@ -172,4 +173,5 @@ def render(pilot: str, evidence: dict) -> str:
     _beliefs(sections, evidence, comparisons)
     _reveals(sections, comparisons)
     _discussion_beliefs(sections, evidence)
+    sections.extend(opening_suspicion(evidence, heading="#####"))
     return "\n\n".join(sections)

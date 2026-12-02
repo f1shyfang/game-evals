@@ -150,7 +150,10 @@ def build_live_report(db, run_id, snapshot, settings):
         records.extend(ops)
 
     if snapshot["game"] == "werewolf":
-        report = werewolf_report(games, operations=records, bootstrap_samples=samples, seed=seed)
+        report = werewolf_report(
+            games, operations=records, checkpoints=snapshot.get("checkpoints"),
+            bootstrap_samples=samples, seed=seed,
+        )
     elif snapshot.get("format") == "tournament":
         report = build_hanabi_tournament_report(
             snapshot, games, records, samples=samples, seed=seed,
@@ -161,7 +164,7 @@ def build_live_report(db, run_id, snapshot, settings):
     report["timing"] = {"evaluator_execution": "serial", "games": timings}
     report["provider"] = snapshot["provider"]
     report["requested_models"] = snapshot["requested_models"]
-    version = {"werewolf": 6, "hanabi": 7}[snapshot["game"]]
+    version = {"werewolf": 7, "hanabi": 7}[snapshot["game"]]
     if snapshot["game"] == "hanabi" and snapshot.get("format") == "tournament":
         version = 8
     if snapshot["game"] == "hanabi" and snapshot.get("partner_history_probe"):

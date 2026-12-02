@@ -102,6 +102,20 @@ def matched(left: Mapping, right: Mapping, *, samples: int, seed: int) -> dict:
     }
 
 
+def matched_scheduled(left: Mapping, right: Mapping, *, samples: int, seed: int) -> dict:
+    """Count planned observations and compare the available values on shared keys."""
+    return {
+        "left_scheduled": len(left),
+        "right_scheduled": len(right),
+        "matched_scheduled_cases": len(left.keys() & right.keys()),
+        **matched(
+            {key: value for key, value in left.items() if value is not None},
+            {key: value for key, value in right.items() if value is not None},
+            samples=samples, seed=seed,
+        ),
+    }
+
+
 def rate(numerator: int, denominator: int) -> dict:
     return {
         "numerator": numerator, "denominator": denominator,

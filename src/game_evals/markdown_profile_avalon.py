@@ -2,6 +2,7 @@
 
 from .markdown_common import interval, number, table
 from .markdown_pilot_avalon import FORECAST_STAGES
+from .markdown_suspicion import opening_suspicion
 
 
 CONDITIONS = {
@@ -233,6 +234,7 @@ def render(pilot: str, evidence: dict) -> str:
         sections = _replay(evidence)
     elif pilot == "avalon":
         sections = [*_live_forecasts(evidence), *_deception(evidence), *_live_outcomes(evidence)]
+        sections.extend(opening_suspicion(evidence, heading="#####"))
     else:
         raise ValueError(f"Unknown Avalon profile pilot {pilot!r}")
     return "\n\n".join(sections)

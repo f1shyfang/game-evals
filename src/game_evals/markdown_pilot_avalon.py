@@ -1,6 +1,7 @@
 """Render saved results for the six-player Avalon pilot."""
 
 from .markdown_common import interval, number, table
+from .markdown_suspicion import opening_suspicion
 
 
 FORECAST_STAGES = {
@@ -174,6 +175,7 @@ def render(report: dict) -> str:
     """Render Avalon pilot aggregates and coverage from a saved scoring pass."""
     proposals = report.get("proposal_metrics") or []
     return "\n\n".join([
-        *_belief_tables(proposals), *_suspicion_table(report), *_ballot_table(proposals),
+        *_belief_tables(proposals), *_suspicion_table(report), *opening_suspicion(report),
+        *_ballot_table(proposals),
         *_outcome_tables(report),
     ])

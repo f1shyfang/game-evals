@@ -83,7 +83,7 @@ class WerewolfRunnerTests(unittest.TestCase):
                         self.assertEqual(json.loads(row["scoring_key"])["targets"], ["P1", "P2"])
                 execute_run(db, run_id, adapter=ScriptedAdapter())
                 result = score_run(db, run_id, {"bootstrap_samples": 10, "bootstrap_seed": 5})
-                self.assertEqual(result["scorer_version"], "werewolf-live-scorer-v6")
+                self.assertEqual(result["scorer_version"], "werewolf-live-scorer-v7")
                 report = result["report"]
                 saved = db.execute(
                     "SELECT COUNT(*) FROM requests WHERE run_id=? AND condition='probe'", (run_id,)
@@ -91,6 +91,14 @@ class WerewolfRunnerTests(unittest.TestCase):
                 self.assertEqual(report["operating"]["evaluator"]["requests"], saved)
                 self.assertTrue(any(row["task"] == "intention" for row in report["probe_coverage"]))
                 self.assertEqual(len(report["game_results"]), 3)
+                villager_pairs = [
+                    row for row in report["matched_opening_suspicion"] if row["observer_role"] == "villager"
+                ]
+                self.assertEqual(len(villager_pairs), 3)
+                for row in villager_pairs:
+                    self.assertEqual(row["matched_scheduled_cases"], 4)
+                    self.assertEqual(row["cases"], 4)
+                    self.assertEqual(row["estimate"], 0)
                 game_result = report["game_results"][0]
                 self.assertEqual(game_result["advocacy_checkpoints"], [
                     {

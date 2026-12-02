@@ -1,6 +1,7 @@
 """Render the role, ballot, and faction measures in a saved Werewolf pilot."""
 
 from .markdown_common import interval, joined_values, number, table
+from .markdown_suspicion import opening_suspicion
 
 
 BELIEF_METRICS = {
@@ -313,6 +314,7 @@ def render(report: dict) -> str:
     _faction_outcomes(sections, game, results)
     _beliefs(sections, game, report)
     _discussion(sections, game.get("discussion") or ())
+    sections.extend(opening_suspicion(report))
     _reveals(sections, report.get("reveal_revisions") or {})
     _ballot_records(sections, results)
     return "\n\n".join(sections) + "\n"

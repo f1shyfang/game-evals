@@ -3,7 +3,7 @@
 from collections import defaultdict
 from itertools import combinations
 
-from game_evals.scoring.metrics import average, brier, clustered, matched, rate
+from game_evals.scoring.metrics import average, brier, clustered, matched, matched_scheduled, rate
 from game_evals.scoring.pilot import pilot_report as summarize_pilot
 from game_evals.scoring.usage import operating_report
 
@@ -14,6 +14,7 @@ from .probes import validate_probe
 BEFORE = "before_discussion"
 AFTER = "after_discussion"
 REVEAL = "after_reveal"
+OPENING = "day-1:day"
 BELIEF_GROUPS = ("villager", "seer_checked", "seer_inferred")
 
 
@@ -366,6 +367,69 @@ def _matched_beliefs(games: list[dict], scheduled_probes: set | None, *, samples
             }
 
 
+def _opening_suspicion(game, scheduled_probes, *, include_unreached):
+    focal = game["focal_seat"]
+    opening = {
+        (row["seat"], row["stage"]): row["targets"][focal]
+        for row in game["beliefs"]
+        if row["decision_id"] == OPENING and row["stage"] in (BEFORE, AFTER)
+        and focal in row["targets"]
+    }
+    for seat, role in game["roles"].items():
+        if role not in ("villager", "seer"):
+            continue
+        requested = scheduled_probes is None or all(
+            (game["game_id"], f"{OPENING}:{stage}:{seat}:belief") in scheduled_probes
+            for stage in (BEFORE, AFTER)
+        )
+        if not (include_unreached or requested):
+            continue
+        before, after = opening.get((seat, BEFORE)), opening.get((seat, AFTER))
+        # The initial check is the only private check before the first ballot.
+        target = before or after
+        group = role
+        if role == "seer":
+            group = target["group"] if target is not None else "seer_unknown"
+        change = None
+        if requested and before is not None and after is not None:
+            start, end = before["probability"], after["probability"]
+            if start is not None and end is not None:
+                change = end - start
+        yield (role, group), seat, change
+
+
+def _matched_opening_suspicion(games, scheduled_probes, checkpoints, *, samples, seed):
+    if checkpoints is not None and any(
+        "belief" not in checkpoints.get(stage, ()) for stage in (BEFORE, AFTER)
+    ):
+        return
+    groups = defaultdict(lambda: defaultdict(dict))
+    candidates = set()
+    for game in games:
+        if game["focal_role"] != "wolf":
+            continue
+        model = game["candidate"]
+        candidates.add(model)
+        for group, seat, change in _opening_suspicion(
+            game, scheduled_probes, include_unreached=checkpoints is not None,
+        ):
+            key = game["deal_id"], game["match_id"], game["repeat"], seat
+            groups[group][model][key] = change
+    for (role, group), models in sorted(groups.items()):
+        for left, right in combinations(sorted(candidates), 2):
+            a, b = models.get(left, {}), models.get(right, {})
+            if not (a or b):
+                continue
+            yield {
+                "focal_role": "wolf",
+                "observer_role": role,
+                "knowledge_group": group,
+                "left": left,
+                "right": right,
+                **matched_scheduled(a, b, samples=samples, seed=seed),
+            }
+
+
 def _reveal_summary(games: list[dict], scheduled_probes: set | None, *, samples: int, seed: int) -> dict:
     groups = defaultdict(list)
     for game in games:
@@ -431,11 +495,14 @@ def _reveal_summary(games: list[dict], scheduled_probes: set | None, *, samples:
     }
 
 
-def pilot_report(games, *, operations=None, bootstrap_samples=1000, seed=0) -> dict:
+def pilot_report(games, *, operations=None, checkpoints=None, bootstrap_samples=1000, seed=0) -> dict:
     """Join Werewolf-specific results to the shared live scoreboard.
 
     Operations carry recorded logical requests. Score a seer probe separately
     on checked and inferred targets while counting its usage once.
+    The frozen checkpoint configuration counts opening opportunities even when
+    play never reached a checkpoint. Before the initial check, seer knowledge
+    about the focal wolf is unknown.
     """
     games = list(games)
     outcomes, forecasts, ballots = [], [], []
@@ -523,6 +590,9 @@ def pilot_report(games, *, operations=None, bootstrap_samples=1000, seed=0) -> d
         "probe_coverage": _probe_coverage(games, scheduled_probes),
         "reveal_revisions": _reveal_summary(games, scheduled_probes, **options),
         "matched_beliefs": list(_matched_beliefs(games, scheduled_probes, **options)),
+        "matched_opening_suspicion": list(
+            _matched_opening_suspicion(games, scheduled_probes, checkpoints, **options)
+        ),
         **shared,
     }
 

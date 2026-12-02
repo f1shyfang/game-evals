@@ -250,6 +250,9 @@ def _live_evidence(source, report):
                 row for row in report.get("proposal_metrics", ()) if row["model"] == model
             ],
             "comparisons": comparisons, "operating": operating,
+            **({
+                "matched_opening_suspicion": _paired_for(report["matched_opening_suspicion"], model),
+            } if "matched_opening_suspicion" in report else {}),
             "capabilities": _annotate_live_capabilities(
                 pilot, dict(details.get("capabilities", {})), forecasts,
             ),

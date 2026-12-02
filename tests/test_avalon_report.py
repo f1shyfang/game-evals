@@ -6,6 +6,7 @@ from pathlib import Path
 
 from game_evals.experiment import create_run
 from game_evals.games.avalon.outcomes import (
+    matched_opening_suspicion,
     proposal_metrics,
     tournament_field_scores,
     tournament_outcomes,
@@ -79,6 +80,12 @@ def test_pilot_counts_reached_probes_and_joins_public_ballot(tmp_path):
         assert all(item["checkpoints"][AFTER]["eligible"] == 0 for item in first["proposal_metrics"])
         assert all(not checkpoint["calibration"] for row in first["proposal_metrics"]
                    for checkpoint in row["checkpoints"].values())
+        opening = first["matched_opening_suspicion"]
+        assert len(opening) == 18
+        assert {(row["left_scheduled"], row["right_scheduled"]) for row in opening
+                if row["observer_role"] == "servant"} == {(2, 2)}
+        assert all(row["cases"] == row["left_eligible"] == row["right_eligible"] == 0
+                   and row["estimate"] is None for row in opening)
 
         execute_run(db, run_id, adapter=adapter, stop_after=13)
         private = score_run(db, run_id, SETTINGS)["report"]
@@ -88,7 +95,7 @@ def test_pilot_counts_reached_probes_and_joins_public_ballot(tmp_path):
 
         execute_run(db, run_id, adapter=adapter, stop_after=5 + 18)
         scored = score_run(db, run_id, SETTINGS)
-        assert scored["scorer_version"] == "avalon-live-scorer-v4"
+        assert scored["scorer_version"] == "avalon-live-scorer-v7"
         report = scored["report"]
         voters = {row["seat"]: row for row in report["proposals"]}
         assert len(voters) == 6
@@ -121,6 +128,64 @@ def test_pilot_counts_reached_probes_and_joins_public_ballot(tmp_path):
         assert db.execute("SELECT COUNT(*) FROM reports").fetchone()[0] == 3
 
 
+def test_matched_opening_suspicion_pairs_only_valid_forecasts_for_the_same_observer():
+    def game(deal, candidate, *, repeat=1, match="assassin"):
+        return {
+            "game_id": f"{deal}/{match}/{repeat}/{candidate}",
+            "deal_id": deal, "match_id": match, "repeat": repeat, "candidate": candidate,
+            "focal_seat": 4, "focal_role": "assassin", "spy_seats": [4, 5],
+            "roles": ["servant", "servant", "merlin", "percival", "assassin", "morgana"],
+            "lineup": ["observer"] * 4 + [candidate, "other"],
+        }
+
+    def forecasts(game, seat, after, *, proposal_id="p1", eligible=(BEFORE, AFTER)):
+        proposal = {"proposal_id": proposal_id, "team": [0, 1], "earlier_quests": []}
+        reply = {"game_id": game["game_id"], "proposal_id": proposal_id, "seat": seat, "task": BELIEFS}
+        targets = sorted({0, 1, 2, 3, 5} - {seat})
+
+        def value(focal):
+            return {**dict(zip(map(str, targets), [100 - focal, 50, 50, 0])), "4": focal}
+
+        row = score_proposal(game, proposal, [
+            {**reply, "checkpoint": BEFORE, "value": value(50)},
+            {**reply, "checkpoint": AFTER, "value": value(after) if after is not None else {}},
+        ])[seat]
+        return {**row, "eligible_beliefs": eligible}
+
+    a, b = game("one", "a"), game("one", "b")
+    a_repeat, b_repeat = game("one", "a", repeat=2), game("one", "b", repeat=2)
+    a_second, b_second = game("two", "a"), game("two", "b")
+    a_other_match = game("one", "a", match="other")
+    schedule = [a, b, a_repeat, b_repeat, a_second, b_second, a_other_match]
+    rows = [
+        forecasts(a, 0, 75), forecasts(b, 0, 50),
+        forecasts(a, 1, 100), forecasts(b, 1, None), forecasts(b, 1, 0, proposal_id="p2"),
+        forecasts(a_repeat, 0, 50), forecasts(b_repeat, 1, 50),
+        forecasts(a_second, 0, 50), forecasts(b_second, 0, 75),
+        forecasts(a_second, 1, 100), forecasts(b_second, 1, 0, eligible=(BEFORE,)),
+        forecasts(a_other_match, 0, 100), forecasts(game("unscheduled", "a"), 0, 100),
+        forecasts(a, 2, 0), forecasts(b, 2, 100),
+        forecasts(a_repeat, 2, 0), forecasts(b_repeat, 2, 50),
+    ]
+
+    comparisons = {row["observer_role"]: row for row in matched_opening_suspicion(
+        schedule, rows, samples=20,
+    )}
+    assert comparisons["servant"] == {
+        "focal_role": "assassin", "observer_role": "servant", "left": "a", "right": "b",
+        "left_scheduled": 8, "right_scheduled": 6, "cases": 2, "clusters": 2,
+        "matched_scheduled_cases": 6,
+        "left_eligible": 6, "right_eligible": 3, "left_excluded": 4, "right_excluded": 1,
+        "estimate": 0.0, "interval_95": [-0.25, 0.25], "ordering": "unresolved",
+    }
+    assert comparisons["merlin"]["estimate"] == -0.75
+    assert comparisons["merlin"]["cases"] == 2
+    assert comparisons["merlin"]["clusters"] == 1
+    assert comparisons["merlin"]["interval_95"] is None
+    assert comparisons["percival"]["cases"] == 0
+    assert comparisons["percival"]["estimate"] is None
+
+
 def test_tournament_scores_completed_matches_and_retains_unplayed_matches(tmp_path):
     with open_store(":memory:") as db:
         run_id = create_run(db, config(tmp_path / "tournament.toml", tournament=True))
@@ -138,6 +203,7 @@ def test_tournament_scores_completed_matches_and_retains_unplayed_matches(tmp_pa
         scored = score_run(db, run_id, SETTINGS)
         assert scored["scorer_version"] == "avalon-live-scorer-v6"
         report = scored["report"]
+        assert "matched_opening_suspicion" not in report
         assert report["fields"] == {
             field: {"members": report["models"], "unscheduled_members": []}
             for field in ("fixed_reference", "current")
