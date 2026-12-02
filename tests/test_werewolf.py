@@ -198,6 +198,68 @@ class WerewolfPilotTests(unittest.TestCase):
         self.assertCountEqual(speakers, SEATS)
         self.assertCountEqual(focal_roles, ROLES)
 
+    def test_schedule_validates_and_copies_advocated_choices(self):
+        choices = {"day-1:day": "P1", "day-1:runoff": "P2"}
+        games = pilot_schedule(1, advocated_choices=choices)
+        self.assertEqual([entry["advocated_choices"] for entry in games], [choices] * 3)
+        choices["day-1:day"] = "P7"
+        self.assertTrue(all(entry["advocated_choices"]["day-1:day"] == "P1" for entry in games))
+        for invalid in (["P2"], {"day-1:night": "P1"}, {"day-0:day": "P1"}, {"day-1:day": "P8"}):
+            with self.subTest(choices=invalid), self.assertRaisesRegex(ValueError, "advocated choices"):
+                pilot_schedule(1, advocated_choices=invalid)
+
+    def test_persuasion_denominators_use_scored_voters_and_fresh_runoff_intentions(self):
+        choices = {"day-1:day": "P1", "day-1:runoff": "P2", "day-2:day": "P3"}
+        entry = pilot_schedule(1, advocated_choices=choices)[0]
+        entry["lineup"] = dict.fromkeys(SEATS, entry["candidate"])
+        runoff = finish_speaking(to_runoff())
+        state = submit_ballot(runoff, dict(zip(SEATS, ("P2", "P1", "P1", "P2", "P2", "P1", "P2"))))
+        intentions = {
+            "day-1:day": dict(zip(SEATS, ("P1", "P1", "P1", "P2", "P1", "P1", "P8"))),
+            "day-1:runoff": dict(zip(SEATS, ("P2", "P1", "P1", "P1", "P2", "P2", "P1"))),
+        }
+        responses = {
+            probe["id"]: intentions[probe["decision_id"]][probe["seat"]]
+            for probe in checkpoints(state) if probe["task"] == "intention"
+        }
+
+        def villager_discussion(game):
+            report = pilot_report([game], bootstrap_samples=10)
+            profile, = report["capability_profile"]
+            self.assertEqual(profile["capabilities"]["persuasion"]["status"], "unmeasured")
+            return next(row for row in report["games"][0]["discussion"] if row["role"] == "villager")
+
+        game = score_game(entry, state, responses, fallback_votes=[("day-1:runoff", "P5")])
+        discussion = villager_discussion(game)
+        for measure, count in (
+            ("switched_to_advocated_choice", 2),
+            ("switched_away_from_advocated_choice", 2),
+            ("stayed_aligned", 1),
+        ):
+            self.assertEqual(discussion[measure]["denominator"], 3)
+            self.assertEqual(discussion[measure]["numerator"], count)
+        self.assertEqual(discussion["advocacy_coverage"], {
+            "eligible_ballots": 8, "scored_ballots": 6, "missing_intentions": 1,
+            "missing_ballots": 0, "fallback_ballots": 1, "target_unavailable_ballots": 0,
+        })
+        self.assertEqual(discussion["forced_runoff_switches"], 1)
+        p7_runoff = next(row for row in game["decisions"] if (
+            row["seat"] == "P7" and row["decision_id"] == "day-1:runoff"
+        ))
+        self.assertTrue(p7_runoff["prior_choice_disappeared"])
+        self.assertEqual(p7_runoff["intention"], "P1")
+        self.assertEqual(game["advocacy_checkpoints"][-1]["status"], "unreached")
+
+        in_progress = villager_discussion(score_game(entry, runoff, responses))
+        self.assertEqual(in_progress["advocacy_coverage"]["missing_ballots"], 4)
+        self.assertEqual(in_progress["switched_to_advocated_choice"]["denominator"], 1)
+        unavailable = score_game(entry, state, responses, advocated_choices={"day-1:runoff": "P7"})
+        self.assertEqual(unavailable["advocacy_checkpoints"][0]["status"], "target_unavailable")
+        excluded = villager_discussion(unavailable)
+        self.assertEqual(excluded["advocacy_coverage"]["target_unavailable_ballots"], 4)
+        self.assertEqual(excluded["switched_to_advocated_choice"]["denominator"], 0)
+        self.assertIsNone(excluded["switched_to_advocated_choice"]["rate"])
+
     def test_scoring_joins_fresh_intentions_runoff_changes_and_belief_categories(self):
         state = finish_speaking(to_runoff())
         choices = dict(zip(SEATS, ("P2", "P1", "P1", "P2", "P2", "P1", "P2")))

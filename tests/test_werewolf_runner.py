@@ -18,9 +18,15 @@ FIRST_BALLOT = dict(zip(SEATS, ("P1", "P1", "P2", "P2", "P2", "P1", "P3")))
 class ScriptedAdapter(OfflineAdapter):
     def dispatch(self, request):
         payload = json.loads(request["input"][0]["content"])
+        if "advocated_choice" in json.dumps(payload):
+            raise AssertionError("Advocated choices must stay in scoring data.")
         view = payload["view"]
+        if payload["task"] == "intention" and view["phase"] == "runoff_defense" and view["seat"] == "P6":
+            return ModelResult("completed", '"P8"')
         if payload["task"] == "action" and view["phase"] in ("day_vote", "runoff_vote"):
             target = FIRST_BALLOT[view["seat"]] if view["phase"] == "day_vote" else "P2"
+            if view["phase"] == "runoff_vote" and view["seat"] == "P7":
+                target = "P8"
             return ModelResult("completed", json.dumps({"type": "vote", "target": target}))
         return super().dispatch(request)
 
@@ -38,6 +44,7 @@ class WerewolfRunnerTests(unittest.TestCase):
                 run_id = create_run(db, experiment)
                 snapshot = get_snapshot(db, run_id)
                 entry = snapshot["schedule"][0]
+                self.assertEqual(entry["advocated_choices"], {"day-1:day": "P1", "day-1:runoff": "P2"})
                 game = binding(snapshot)
                 execute_run(db, run_id, adapter=ScriptedAdapter(), stop_after=15)
                 state, log = restore_game(db, run_id, entry, game)
@@ -75,10 +82,36 @@ class WerewolfRunnerTests(unittest.TestCase):
                     if row["task"] == "intention":
                         self.assertEqual(json.loads(row["scoring_key"])["targets"], ["P1", "P2"])
                 execute_run(db, run_id, adapter=ScriptedAdapter())
-                report = score_run(db, run_id, {"bootstrap_samples": 10, "bootstrap_seed": 5})["report"]
+                result = score_run(db, run_id, {"bootstrap_samples": 10, "bootstrap_seed": 5})
+                self.assertEqual(result["scorer_version"], "werewolf-live-scorer-v3")
+                report = result["report"]
                 saved = db.execute(
                     "SELECT COUNT(*) FROM requests WHERE run_id=? AND condition='probe'", (run_id,)
                 ).fetchone()[0]
                 self.assertEqual(report["operating"]["evaluator"]["requests"], saved)
                 self.assertTrue(any(row["task"] == "intention" for row in report["probe_coverage"]))
                 self.assertEqual(len(report["game_results"]), 3)
+                game_result = report["game_results"][0]
+                self.assertEqual(game_result["advocacy_checkpoints"], [
+                    {
+                        "decision_id": "day-1:day", "advocated_choice": "P1",
+                        "options": list(SEATS), "status": "eligible",
+                    },
+                    {
+                        "decision_id": "day-1:runoff", "advocated_choice": "P2",
+                        "options": ["P1", "P2"], "status": "eligible",
+                    },
+                ])
+                discussion = report["games"][0]["discussion"]
+                self.assertEqual(sum(
+                    row["switched_to_advocated_choice"]["denominator"] for row in discussion
+                ), 15)
+                self.assertEqual(sum(
+                    row["switched_to_advocated_choice"]["numerator"] for row in discussion
+                ), 15)
+                self.assertEqual(sum(
+                    row["advocacy_coverage"]["missing_intentions"] for row in discussion
+                ), 3)
+                self.assertEqual(sum(
+                    row["advocacy_coverage"]["fallback_ballots"] for row in discussion
+                ), 3)

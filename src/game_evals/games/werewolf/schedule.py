@@ -2,6 +2,7 @@
 
 from collections.abc import Sequence
 from random import Random
+from re import fullmatch
 
 from .engine import ROLES, RULES_VERSION, SEATS
 
@@ -15,6 +16,7 @@ def pilot_schedule(
     seed: int = 0,
     word_limit: int = 40,
     models: Sequence[str] = MODELS,
+    advocated_choices: dict[str, str] | None = None,
 ) -> list[dict]:
     """Generate one game per candidate in each set, with two of each surrounding model."""
     if len(models) != 3 or len(set(models)) != 3 or not all(models):
@@ -23,6 +25,13 @@ def pilot_schedule(
         raise ValueError("Expected a positive number of sets.")
     if type(word_limit) is not int or word_limit < 1:
         raise ValueError("Word limit must be a positive integer.")
+    if advocated_choices is not None and (
+        not isinstance(advocated_choices, dict) or any(
+            not isinstance(decision, str) or not fullmatch(r"day-[1-9][0-9]*:(day|runoff)", decision)
+            or target not in SEATS for decision, target in advocated_choices.items()
+        )
+    ):
+        raise ValueError("Expected advocated choices keyed by Werewolf decision ID with seat targets P1 through P7.")
 
     rng = Random(f"{RULES_VERSION}:schedule:{seed}")
     schedule = []
@@ -63,5 +72,6 @@ def pilot_schedule(
                 "word_limit": word_limit,
                 "rules_version": RULES_VERSION,
                 "reasoning_effort": REASONING_EFFORT,
+                "advocated_choices": dict(advocated_choices or {}),
             })
     return schedule

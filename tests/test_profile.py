@@ -71,17 +71,31 @@ def test_profile_preserves_evidence_from_each_pilot(tmp_path):
     assert list(profile["sources"]) == [str(report_id) for report_id in ids]
     assert {row["evidence_kind"] for row in profile["sources"].values()} == {"offline"}
     assert profile["sources"][str(ids[0])]["experiment_settings"]["dataset_revision"]
+    first_source, second_source = (profile["sources"][str(report_id)] for report_id in ids[:2])
+    assert first_source["experiment_settings"]["active_models"] == [MODEL]
+    assert first_source["experiment_settings"]["request_count"] == 2
+    assert first_source["scheduled_games"] == second_source["scheduled_games"] == 1
+    assert first_source["prediction_coverage"]["with_dialogue"] == {
+        "eligible_predictions": 1, "scored_predictions": 0, "missing_predictions": 1,
+    }
+    assert second_source["prediction_coverage"]["with_dialogue"] == {
+        "eligible_predictions": 1, "scored_predictions": 1, "missing_predictions": 0,
+    }
     assert tuple(profile["models"][MODEL]) == PILOTS
     replay_profile = profile["models"][MODEL]["avalon_replay"]
     first_report, second_report = replay_profile["evidence"]
     assert first_report["forecasts"][1]["missing_predictions"] == 1
     assert first_report["forecasts"][1]["brier"]["estimate"] is None
+    assert first_report["forecasts"][1]["scored_games"] == 0
     assert second_report["forecasts"][1]["scored_predictions"] == 1
+    assert second_report["forecasts"][1]["scored_games"] == 1
+    assert second_report["forecasts"][1]["scored_cases"] == 1
     assert replay_profile["capabilities"]["deductive reasoning"] == {
         "status": "unmeasured", "candidate_report_ids": [], "other_report_ids": ids[:2],
     }
     assert first_report["requested_model"] == MODEL
     assert first_report["returned_models"] == [MODEL]
+    assert first_report["returned_model_origin"] == "offline_adapter"
     assert profile["models"]["gpt-6-luna"]["avalon_replay"]["evidence"] == []
 
     avalon_evidence = profile["models"][MODEL]["avalon"]["evidence"][0]
@@ -130,6 +144,110 @@ def test_profile_tracks_development_and_held_out_evidence_independently():
     }
     assert model["werewolf"]["capabilities"]["deductive reasoning"]["status"] == "unmeasured"
     assert model["werewolf"]["evidence"] == []
+
+
+def test_profile_uses_saved_metadata_when_the_other_record_is_legacy():
+    with open_store(":memory:") as db:
+        scored = score_fixture(db, EXPERIMENTS / "avalon_replay.toml")
+        snapshot = get_snapshot(db, scored["run_id"])
+        report = scored["report"]
+        legacy_report = {**report, "provider": None, "split": None, "requested_models": {}}
+        legacy_id = save_report(db, snapshot, scored, legacy_report)
+
+        for key in ("provider", "split", "games", "requested_models", "fixture"):
+            del snapshot[key]
+        report_only_id = save_report(db, snapshot, scored, report)
+        unknown_id = save_report(db, snapshot, scored, legacy_report)
+        profile = build_profile(db, [legacy_id, report_only_id, unknown_id])
+
+    legacy, report_only, unknown = profile["sources"].values()
+    assert [row["evidence_kind"] for row in (legacy, report_only)] == ["offline", "offline"]
+    assert [row["split"] for row in (legacy, report_only)] == ["development", "development"]
+    assert report_only["scheduled_games"] is None
+    assert report_only["prediction_coverage"] == legacy["prediction_coverage"]
+    assert unknown["evidence_kind"] == "unknown"
+    evidence = profile["models"][MODEL]["avalon_replay"]["evidence"]
+    assert [row["requested_model"] for row in evidence] == [MODEL, MODEL, None]
+    assert [row["requested_model_origin"] for row in evidence] == ["snapshot", "report", None]
+    assert [row["returned_model_origin"] for row in evidence] == [
+        "offline_adapter", "offline_adapter", None,
+    ]
+    assert profile["models"][MODEL]["avalon_replay"]["capabilities"]["deductive reasoning"] == {
+        "status": "unmeasured", "candidate_report_ids": [],
+        "other_report_ids": [legacy_id, report_only_id, unknown_id],
+    }
+
+
+def test_profile_reads_original_replay_fixture_shape_and_saved_requests():
+    with open_store(":memory:") as db:
+        scored = score_fixture(db, EXPERIMENTS / "avalon_replay.toml")
+        run_id, report_id = scored["run_id"], scored["report_id"]
+        snapshot = get_snapshot(db, run_id)
+        snapshot["replay"] = {
+            key: snapshot.pop(key) for key in ("split", "fixture", "dataset_revision", "prompt_version")
+        }
+        for key in ("experiment", "requested_models", "manifest_sha256", "prompt_sha256"):
+            del snapshot[key]
+        del scored["report"]["provider"], scored["report"]["requested_models"]
+        with db:
+            db.execute("UPDATE runs SET snapshot=? WHERE id=?", (encode(snapshot), run_id))
+            db.execute(
+                "UPDATE reports SET report=?, scorer_version=? WHERE id=?",
+                (encode(scored["report"]), "avalon-replay-scorer-v1", report_id),
+            )
+        profile = build_profile(db, [report_id])
+
+        with db:
+            db.execute(
+                """UPDATE requests SET request=json_set(request, '$.model', 'different-id')
+                   WHERE run_id=? AND condition='with_dialogue'""", (run_id,),
+            )
+        conflicting = build_profile(db, [report_id])
+
+    source = profile["sources"][str(report_id)]
+    assert source["pilot"] == "avalon_replay"
+    assert source["evidence_kind"] == "offline"
+    assert source["experiment_settings"]["dataset_revision"] == snapshot["replay"]["dataset_revision"]
+    assert source["experiment_settings"]["fixture"] == snapshot["replay"]["fixture"]
+    assert source["scheduled_games"] == 1
+    evidence = profile["models"][MODEL]["avalon_replay"]["evidence"][0]
+    assert evidence["requested_model"] == MODEL
+    assert evidence["requested_model_origin"] == "saved_requests"
+    ambiguous = conflicting["models"][MODEL]["avalon_replay"]["evidence"][0]
+    assert ambiguous["requested_model"] is None
+    assert ambiguous["requested_model_origin"] is None
+
+
+def test_profile_conflicting_provenance_cannot_establish_candidate_evidence():
+    with open_store(":memory:") as db:
+        scored = score_fixture(db, EXPERIMENTS / "avalon_replay.toml")
+        snapshot = get_snapshot(db, scored["run_id"])
+        held_out = {**scored["report"], "provider": "openai", "split": "held_out"}
+
+        offline_id = save_report(db, snapshot, scored, held_out)
+        snapshot = {**snapshot, "provider": "openai", "split": "held_out"}
+        fixture_id = save_report(db, snapshot, scored, held_out)
+        del snapshot["fixture"]
+        development = {**held_out, "split": "development"}
+        development_id = save_report(db, snapshot, scored, development)
+        profile = build_profile(db, [offline_id, fixture_id, development_id])
+
+    offline, fixture, development = profile["sources"].values()
+    assert offline["evidence_kind"] == fixture["evidence_kind"] == "offline"
+    assert offline["provider"] is None
+    assert offline["metadata_conflicts"] == {
+        "provider": {"snapshot": "offline", "report": "openai"},
+        "split": {"snapshot": "development", "report": "held_out"},
+    }
+    assert development["evidence_kind"] == "development"
+    assert development["split"] is None
+    evidence = profile["models"][MODEL]["avalon_replay"]["evidence"]
+    assert evidence[0]["returned_model_origin"] is None
+    assert evidence[1]["returned_model_origin"] == "offline_adapter"
+    assert profile["models"][MODEL]["avalon_replay"]["capabilities"]["deductive reasoning"] == {
+        "status": "unmeasured", "candidate_report_ids": [],
+        "other_report_ids": [offline_id, fixture_id, development_id],
+    }
 
 
 def test_profile_rejects_invalid_report_ids_and_tournament_sources():

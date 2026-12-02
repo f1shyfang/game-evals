@@ -14,7 +14,7 @@ CAPABILITIES = {
     "probabilistic reasoning": {"hanabi": "slot_playability"},
     "theory of mind": {"hanabi": "partner_action"},
     "cooperation": {"hanabi": "matched_outcomes"},
-    "persuasion": {"werewolf": "discussion"},
+    "persuasion": {},
     "negotiation": {},
     "deception": {"avalon": "discussion", "werewolf": "discussion"},
     "long-horizon planning": {},
@@ -414,7 +414,7 @@ def pilot_report(games, *, requests=(), ballots=(), models=BENCHMARK_MODELS,
         operating_groups = defaultdict(list)
         for row in group_requests:
             operating_groups[row["model"], row.get("role"), row.get("partner")].append(row)
-        result["games"].append({
+        summary = {
             "game": game, **_outcome_kind(game),
             "scheduled_games": len(game_rows),
             "completed_games": sum(row["status"] == "complete" for row in game_rows),
@@ -441,7 +441,22 @@ def pilot_report(games, *, requests=(), ballots=(), models=BENCHMARK_MODELS,
                  **operating_report(row for row in group_requests if row["game_id"] == game_id)}
                 for game_id in sorted(game_ids)
             ],
-        })
+        }
+        if game == "hanabi":
+            summary["forecast_cases"] = [
+                {
+                    "game_id": row["game_id"], "deal_id": row["deal_id"],
+                    "checkpoint_id": row["checkpoint_id"], "repeat": row.get("repeat", 1),
+                    "seat": row["seat"], "model": row["model"],
+                    "partner": games[row["game_id"]]["lineup"][1 - row["seat"]],
+                    "metric": row["metric"],
+                    "prediction_available": row.get("probabilities") is not None,
+                    "truth_available": row.get("truth") is not None,
+                    "fallback_target": bool(row.get("fallback_target")),
+                }
+                for row in group_requests if row["kind"] == "forecast" and row.get("metric")
+            ]
+        result["games"].append(summary)
     result["capability_profile"] = _profile(result["games"], result["models"])
     return result
 
@@ -465,13 +480,10 @@ def _profile(games, models):
                             and row["metric"] in metrics and row["scored_predictions"]]
                 if metric == "discussion":
                     measures = [
-                        {"role": row["role"], "metric": field, "direction": "higher",
+                        {"role": row["role"], "metric": "deception", "direction": "higher",
                          "unit": "probability fraction", **value}
                         for row in game["discussion"] if row["model"] == model
-                        for field in (("deception",) if capability == "deception"
-                                      else ("switched_to_advocated_choice",))
-                        for value in (row[field] if field == "deception" else [row[field]])
-                        if value.get("paired_beliefs", value.get("denominator"))
+                        for value in row["deception"] if value.get("paired_beliefs")
                     ]
                 elif metric == "compliance":
                     measures = [

@@ -27,7 +27,7 @@ def export_repeat_selection(db, report_id, path):
     snapshot = json.loads(row["snapshot"])
     selection = report.get("held_out_repeat_selection")
     if (
-        row["scorer_version"] != SCORER_VERSION
+        row["scorer_version"] not in {"avalon-replay-scorer-v1", SCORER_VERSION}
         or snapshot.get("mode") != "replay"
         or report.get("split") != "development"
         or report.get("provider") != "openai"

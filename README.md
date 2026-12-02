@@ -38,6 +38,10 @@ For an expanded Hanabi tournament, list every entrant under `models` in the tour
 
 For a first-encounter Hanabi tournament, declare both `development_field` and `held_out_partners` before running. The lists must be disjoint. The first-encounter report compares team scores with the held-out partners across both seat directions on matched deals.
 
+Hanabi pilot and tournament measurements include a `forecast_cases` table. Each row identifies the game, seat, model, partner, checkpoint and repeat, along with availability of the prediction and scoring key and whether the engine supplied the target action.
+
+The Werewolf fixture uses `[advocated_choices]` to designate ballot targets before play. Reports count voters who switched toward or away from each target and those who stayed aligned. They disclose missing intentions, fallback ballots and unavailable runoff targets. The choices are private to the scorer. A switch describes the voter's response across the whole discussion. Establishing a speaker's persuasiveness would require evidence about that speaker's contribution.
+
 To measure live outcome consistency, set `repeats` in the experiment TOML. The scorer groups games that started from the same setup and reports how much their outcomes varied. Repeated live games can produce different speeches, moves, and histories.
 
 To test how much an earlier clue affects a later replay forecast, run and score `experiments/avalon_replay_clue_dev.toml`. It specifies three development cases, the public dialogue message to omit in each, and why the remaining conversation is coherent. The paired result subtracts the Brier score with the clue from the score without it. A positive value means the clue improved the forecast.

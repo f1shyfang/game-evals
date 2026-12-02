@@ -149,4 +149,4 @@ def score(db, run_id, snapshot, settings):
         provider=snapshot["provider"], requested_models=snapshot["requested_models"],
         model_versions=model_versions,
     )
-    return "avalon-live-scorer-v1", report
+    return "avalon-live-scorer-v2", report

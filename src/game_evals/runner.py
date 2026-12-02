@@ -160,9 +160,15 @@ def score_run(db, run_id, settings):
     }
 
 
-def attempt_metrics(db, row, snapshot, *, action=False):
+def attempt_metrics(db, row, snapshot, *, action=False, reference_bot=False):
     attempts = []
     elapsed = 0
+    if reference_bot:
+        pricing_basis = "reference bot (no charge)"
+    elif snapshot["provider"] == "offline":
+        pricing_basis = "offline stub (no charge)"
+    else:
+        pricing_basis = snapshot.get("pricing", {}).get("basis")
     for attempt in db.execute(
         "SELECT status, result FROM attempts WHERE request_id=? ORDER BY number", (row["id"],)
     ):
@@ -180,9 +186,11 @@ def attempt_metrics(db, row, snapshot, *, action=False):
             "output_tokens": usage.get("output_tokens"),
             "cost_usd": result.get("cost_usd"),
             "returned_model": result.get("returned_model"),
-            "pricing_basis": snapshot.get("pricing", {}).get("basis") or (
-                "offline stub (no charge)" if snapshot["provider"] == "offline" else None
-            ),
+            "pricing_basis": pricing_basis,
         })
         elapsed += result.get("elapsed_seconds", 0) + result.get("scheduled_backoff_seconds", 0)
-    return {"attempts": attempts, "elapsed_seconds": elapsed if attempts else None}
+    return {
+        "requested_model": json.loads(row["request"]).get("model"),
+        "attempts": attempts,
+        "elapsed_seconds": elapsed if attempts else None,
+    }

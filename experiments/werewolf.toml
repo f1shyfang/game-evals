@@ -22,3 +22,9 @@ prompt_version = "werewolf-probes-v1"
 before_discussion = ["belief", "intention"]
 after_discussion = ["belief"]
 after_reveal = ["belief"]
+
+# Scorer-only targets for the offline pilot. A runoff target is eligible
+# only if it is among the tied leaders.
+[advocated_choices]
+"day-1:day" = "P1"
+"day-1:runoff" = "P2"

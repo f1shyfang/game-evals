@@ -71,7 +71,7 @@ def test_pilot_counts_reached_probes_and_joins_public_ballot(tmp_path):
 
         execute_run(db, run_id, adapter=adapter, stop_after=5 + 18)
         scored = score_run(db, run_id, SETTINGS)
-        assert scored["scorer_version"] == "avalon-live-scorer-v1"
+        assert scored["scorer_version"] == "avalon-live-scorer-v2"
         report = scored["report"]
         voters = {row["seat"]: row for row in report["proposals"]}
         assert len(voters) == 6

@@ -9,8 +9,8 @@ from .runner import attempt_metrics, execute_request
 from .scoring.replay import replay_report as aggregate
 from .store import add_request, encode
 
-SCORER_VERSION = "avalon-replay-scorer-v1"
-CLUE_SCORER_VERSION = "avalon-replay-scorer-v2"
+SCORER_VERSION = "avalon-replay-scorer-v3"
+CLUE_SCORER_VERSION = "avalon-replay-scorer-v4"
 
 
 def freeze_replay(snapshot, directory):

@@ -22,7 +22,8 @@ def operations_for(db, entry, snapshot, log, rows):
             "seat": int(row["seat"]) if snapshot["game"] == "hanabi" else row["seat"],
             "checkpoint_id": row["checkpoint"], "repeat": row["repeat"],
             "kind": "action" if action else "forecast",
-            **attempt_metrics(db, row, snapshot, action=action),
+            **attempt_metrics(db, row, snapshot, action=action,
+                              reference_bot=action and row["model"] == entry.get("bot_version")),
         }
         if action:
             observed = [
@@ -135,7 +136,5 @@ def build_live_report(db, run_id, snapshot, settings):
     report["timing"] = {"evaluator_execution": "serial", "games": timings}
     report["provider"] = snapshot["provider"]
     report["requested_models"] = snapshot["requested_models"]
-    version = 2
-    if snapshot["game"] == "hanabi":
-        version = 4 if "first_encounter" in report else 3
+    version = {"werewolf": 3, "hanabi": 5}[snapshot["game"]]
     return f"{snapshot['game']}-live-scorer-v{version}", report

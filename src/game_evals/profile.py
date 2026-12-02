@@ -7,42 +7,86 @@ from .scoring.replay import PUBLIC_ACTIONS, WITH_DIALOGUE
 from .store import decoded
 
 PILOTS = ("avalon_replay", "avalon", "hanabi", "werewolf")
+REPLAY_CONDITIONS = (PUBLIC_ACTIONS, WITH_DIALOGUE, *CLUE_CONDITIONS)
+PREDICTION_COUNTS = ("eligible_predictions", "scored_predictions", "missing_predictions")
 SOURCE_SETTINGS = (
-    "schema_version", "experiment", "status", "reasoning_effort", "rules_version",
+    "schema_version", "mode", "experiment", "format", "status", "reasoning_effort", "rules_version",
     "prompt_version", "prompt_sha256", "dataset_revision", "manifest_sha256",
-    "repeats", "deal_seeds", "set_count", "seed", "checkpoints", "checkpoint_rule",
-    "word_limit", "discussion_rounds", "runoff_defense_rounds", "bot_version", "pricing",
+    "models", "active_models", "games", "conditions", "request_count", "repeats",
+    "deal_seeds", "set_count", "seed", "checkpoints", "checkpoint_rule",
+    "pre_discussion_tasks", "post_discussion_tasks", "adapter_module",
+    "word_limit", "discussion_rounds", "runoff_defense_rounds", "advocated_choices",
+    "bot_version", "pricing",
     "validation_retries", "service", "max_actions", "fixture", "repeat_decision", "clue_pairs",
 )
 
 
 def _source(row):
     snapshot, report = row["snapshot"], row["report"]
-    if snapshot["mode"] == "replay" and snapshot["experiment"] == "avalon_replay":
+    if snapshot.get("mode") == "replay" and snapshot.get("experiment") == "avalon_replay":
         pilot = "avalon_replay"
-    elif snapshot["mode"] == "live" and snapshot.get("game") in PILOTS[1:]:
+    elif snapshot.get("mode") == "live" and snapshot.get("game") in PILOTS[1:]:
         pilot = snapshot["game"]
     else:
         raise ValueError(f"Report {row['id']} is outside the four benchmark pilots")
     if snapshot.get("format", "pilot") != "pilot" or report.get("format", "pilot") != "pilot":
         raise ValueError(f"Report {row['id']} uses a tournament or another non-pilot format")
 
-    provider = report.get("provider", snapshot.get("provider"))
-    split = report.get("split", snapshot.get("split"))
-    if provider == "offline":
+    metadata, conflicts = {}, {}
+    for key in ("provider", "split", "status"):
+        frozen, scored = snapshot.get(key), report.get(key)
+        if frozen is not None and scored is not None and frozen != scored:
+            conflicts[key] = {"snapshot": frozen, "report": scored}
+            metadata[key] = None
+        else:
+            metadata[key] = frozen if frozen is not None else scored
+
+    if "offline" in (snapshot.get("provider"), report.get("provider")) or (
+        pilot == "avalon_replay" and snapshot.get("fixture")
+    ):
         kind = "offline"
-    elif split == "development" or snapshot.get("status") == "development":
+    elif any(
+        record.get(key) == "development"
+        for record in (snapshot, report) for key in ("split", "status")
+    ):
         kind = "development"
-    elif provider == "openai" and (pilot != "avalon_replay" or split == "held_out"):
+    elif not conflicts and metadata["provider"] == "openai" and (
+        pilot != "avalon_replay" or metadata["split"] == "held_out"
+    ):
         kind = "candidate"
     else:
         kind = "unknown"
     return {
         "report_id": row["id"], "run_id": row["run_id"], "created": row["created"],
-        "pilot": pilot, "provider": provider, "split": split, "evidence_kind": kind,
+        "pilot": pilot, **metadata, "evidence_kind": kind,
+        "metadata_conflicts": conflicts,
         "scorer_version": row["scorer_version"], "scoring_settings": row["settings"],
         "experiment_settings": {key: snapshot[key] for key in SOURCE_SETTINGS if key in snapshot},
     }
+
+
+def _requested_models(db, row):
+    snapshot, report = row["snapshot"], row["report"]
+    requested = {
+        model: (version, origin)
+        for origin, record in (("report", report), ("snapshot", snapshot))
+        for model, version in (record.get("requested_models") or {}).items()
+        if version is not None
+    }
+    if set(snapshot["models"]) <= requested.keys():
+        return requested
+
+    # Older snapshots omitted the model map. The saved request payload gives
+    # the requested ID when all recorded requests for that model agree.
+    for entry in db.execute(
+        """SELECT model, MIN(json_extract(request, '$.model')) AS version
+           FROM requests WHERE run_id=? GROUP BY model
+           HAVING COUNT(DISTINCT json_extract(request, '$.model')) = 1
+              AND COUNT(json_extract(request, '$.model')) = COUNT(*)""",
+        (row["run_id"],),
+    ):
+        requested.setdefault(entry["model"], (entry["version"], "saved_requests"))
+    return requested
 
 
 def _returned_models(operating):
@@ -58,22 +102,31 @@ def _paired_for(rows, model):
     return [row for row in rows if model in (row.get("left"), row.get("right"))]
 
 
-def _replay_evidence(source, report, requested):
+def _replay_evidence(source, report):
+    games = source["experiment_settings"].get("games")
+    coverage = {}
+    for condition in REPLAY_CONDITIONS:
+        results = [model[condition] for model in report["models"].values() if condition in model]
+        if results:
+            coverage[condition] = {key: sum(row[key] for row in results) for key in PREDICTION_COUNTS}
     source.update(
         bootstrap=report["bootstrap"],
         development_repeat_rankings=report.get("development_repeat_rankings"),
-        scheduled_games=max(
-            (conditions[WITH_DIALOGUE]["eligible_games"] for conditions in report["models"].values()),
-            default=0,
-        ),
+        scheduled_games=len(games) if games is not None else None,
+        prediction_coverage=coverage,
     )
+    if "held_out_repeat_selection" in report:
+        source["held_out_repeat_selection"] = report["held_out_repeat_selection"]
     for model, results in report["models"].items():
         forecasts = [
             {
                 "metric": REPLAY_TASK, "role": "servant", "condition": condition,
-                "unit": report["unit"], "direction": report["direction"], **results[condition],
+                "unit": report["unit"], "direction": report["direction"],
+                "scored_cases": results[condition]["brier"]["cases"],
+                "scored_games": results[condition]["brier"]["clusters"],
+                **results[condition],
             }
-            for condition in (PUBLIC_ACTIONS, WITH_DIALOGUE, *CLUE_CONDITIONS) if condition in results
+            for condition in REPLAY_CONDITIONS if condition in results
         ]
         measures = [row for row in forecasts if row["scored_predictions"]]
         comparisons = [{
@@ -100,7 +153,6 @@ def _replay_evidence(source, report, requested):
                 capabilities["context retention"] = {"status": "measured", "results": [comparison]}
         operating = {row["condition"]: row["usage"] for row in forecasts}
         yield model, {
-            "requested_model": requested.get(model),
             "returned_models": sorted({
                 version for usage in operating.values()
                 for version in usage.get("returned_models", ())
@@ -119,6 +171,8 @@ def _annotate_live_capabilities(pilot, capabilities, forecasts):
         if playability:
             capabilities["probabilistic reasoning"] = {"status": "measured", "results": playability}
     if pilot == "werewolf":
+        # Older reports attributed a voter's response to that model as a speaker.
+        capabilities["persuasion"] = {"status": "unmeasured"}
         beliefs = [
             row for row in forecasts
             if row["metric"] in {"villager_belief", "seer_checked_belief", "seer_inferred_belief"}
@@ -154,7 +208,7 @@ def _annotate_live_capabilities(pilot, capabilities, forecasts):
     return capabilities
 
 
-def _live_evidence(source, report, requested):
+def _live_evidence(source, report):
     pilot = source["pilot"]
     shared = report.get("shared", report)
     game = next((row for row in shared["games"] if row["game"] == pilot), None)
@@ -197,7 +251,6 @@ def _live_evidence(source, report, requested):
             "unit": "mean binary Brier", "comparison": "left minus right", **row,
         } for row in _paired_for(report.get("matched_beliefs", ()), model))
         yield model, {
-            "requested_model": requested.get(model),
             "returned_models": sorted({
                 *report.get("model_versions", {}).get(model, ()), *_returned_models(operating),
             }),
@@ -235,17 +288,32 @@ def build_profile(db, report_ids):
         if stored is None:
             raise ValueError(f"Unknown scoring report ID {report_id}")
         row = decoded(stored, "report", "settings", "snapshot")
-        source = sources[str(report_id)] = _source(row)
         snapshot, report = row["snapshot"], row["report"]
-        requested = report.get("requested_models", snapshot.get("requested_models", {}))
+        # The original Avalon fixture stored its configuration under "replay".
+        if snapshot.get("mode") == "replay" and row["scorer_version"] == "avalon-replay-scorer-v1":
+            legacy_replay = snapshot.get("replay")
+            if legacy_replay is not None:
+                snapshot = row["snapshot"] = {
+                    "experiment": "avalon_replay", **legacy_replay, **snapshot,
+                }
+        source = sources[str(report_id)] = _source(row)
+        requested = _requested_models(db, row)
+        returned_model_origin = source["provider"]
+        if source["evidence_kind"] == "offline":
+            returned_model_origin = (
+                None if "provider" in source["metadata_conflicts"] else "offline_adapter"
+            )
         for model in snapshot["models"]:
             models.setdefault(model, {})
 
         build_evidence = _replay_evidence if source["pilot"] == "avalon_replay" else _live_evidence
-        for model, evidence in build_evidence(source, report, requested):
+        for model, evidence in build_evidence(source, report):
             results = models.setdefault(model, {}).setdefault(source["pilot"], [])
+            requested_model, requested_origin = requested.get(model, (None, None))
             results.append({
                 "report_id": report_id, "evidence_kind": source["evidence_kind"], **evidence,
+                "requested_model": requested_model, "requested_model_origin": requested_origin,
+                "returned_model_origin": returned_model_origin if evidence["returned_models"] else None,
             })
 
     return {

@@ -68,6 +68,7 @@ class Werewolf:
         return wolf_schedule.pilot_schedule(
             config.get("set_count", 1), seed=config.get("seed", 0),
             word_limit=config.get("word_limit", 40), models=config["models"],
+            advocated_choices=config.get("advocated_choices"),
         )
 
     def new_game(self, entry):
