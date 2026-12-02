@@ -149,6 +149,10 @@ def score_run(db, run_id, settings):
     else:
         from .live_runner import live_report
         version, report = live_report(db, run_id, snapshot, settings)
+    return save_report(db, run_id, version, settings, report)
+
+
+def save_report(db, run_id, version, settings, report):
     with db:
         report_id = db.execute(
             "INSERT INTO reports(run_id, scorer_version, settings, report) VALUES(?, ?, ?, ?)",

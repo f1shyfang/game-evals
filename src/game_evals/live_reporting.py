@@ -70,6 +70,56 @@ def score_hanabi(entry, state, log, rows, records):
     return game
 
 
+def read_live_game(db, run_id, entry, engine, snapshot):
+    game_id = entry["game_id"]
+    state, log = restore_game(db, run_id, entry, engine)
+    rows = db.execute(
+        "SELECT * FROM requests WHERE run_id=? AND game=? ORDER BY id", (run_id, game_id)
+    ).fetchall()
+    ops = operations_for(db, entry, snapshot, log, rows)
+    timing = db.execute(
+        """SELECT SUM(wall_seconds) AS wall_seconds,
+           SUM(evaluator_seconds) AS evaluator_seconds
+           FROM live_sessions WHERE run_id=? AND game=?""",
+        (run_id, game_id),
+    ).fetchone()
+    if snapshot["game"] == "hanabi":
+        game = score_hanabi(entry, state, log, rows, ops)
+    else:
+        responses = {
+            row["checkpoint"]: json.loads(row["response"])
+            for row in rows if row["condition"] == "probe" and row["status"] == "completed"
+        }
+        fallback_votes = []
+        for action in log:
+            key = json.loads(action["scoring_key"])
+            if action["author"] == "engine" and "decision_id" in key:
+                fallback_votes.append((key["decision_id"], action["seat"]))
+        game = score_werewolf(entry, state, responses, fallback_votes=fallback_votes)
+        for record in ops:
+            record["role"] = state["roles"][record["seat"]]
+    game["wall_seconds"] = timing["wall_seconds"]
+    return game, ops, dict(timing)
+
+
+def build_hanabi_tournament_report(snapshot, games, records, *, samples, seed):
+    versions = {
+        model: sorted({
+            attempt["returned_model"]
+            for row in records if row["model"] == model
+            for attempt in row["attempts"] if attempt["returned_model"]
+        })
+        for model in snapshot["models"]
+    }
+    return hanabi_tournament_report(
+        games, requests=records, candidates=snapshot["models"],
+        fixed_field=snapshot.get("fixed_field", HANABI_REFERENCE_MODELS),
+        current_field=snapshot.get("current_field"),
+        first_encounter=first_encounter_fields(snapshot),
+        bot=snapshot.get("bot_version"), model_versions=versions, samples=samples, seed=seed,
+    )
+
+
 def build_live_report(db, run_id, snapshot, settings):
     engine = binding(snapshot)
     rules_version(engine, snapshot)
@@ -80,61 +130,24 @@ def build_live_report(db, run_id, snapshot, settings):
     games = []
     timings = {}
     for entry in snapshot["schedule"]:
-        game_id = entry["game_id"]
-        state, log = restore_game(db, run_id, entry, engine)
-        rows = db.execute(
-            "SELECT * FROM requests WHERE run_id=? AND game=? ORDER BY id", (run_id, game_id)
-        ).fetchall()
-        ops = operations_for(db, entry, snapshot, log, rows)
-        timing = db.execute(
-            """SELECT SUM(wall_seconds) AS wall_seconds,
-               SUM(evaluator_seconds) AS evaluator_seconds
-               FROM live_sessions WHERE run_id=? AND game=?""",
-            (run_id, game_id),
-        ).fetchone()
-        timings[game_id] = dict(timing)
-        if snapshot["game"] == "hanabi":
-            game = score_hanabi(entry, state, log, rows, ops)
-            game["wall_seconds"] = timing["wall_seconds"]
-        elif snapshot["game"] == "werewolf":
-            responses = {
-                row["checkpoint"]: json.loads(row["response"])
-                for row in rows if row["condition"] == "probe" and row["status"] == "completed"
-            }
-            fallback_votes = []
-            for action in log:
-                key = json.loads(action["scoring_key"])
-                if action["author"] == "engine" and "decision_id" in key:
-                    fallback_votes.append((key["decision_id"], action["seat"]))
-            game = score_werewolf(entry, state, responses, fallback_votes=fallback_votes)
-            game["wall_seconds"] = timing["wall_seconds"]
-            for record in ops:
-                record["role"] = state["roles"][record["seat"]]
+        game, ops, timing = read_live_game(db, run_id, entry, engine, snapshot)
+        timings[entry["game_id"]] = timing
         games.append(game)
         records.extend(ops)
 
     if snapshot["game"] == "werewolf":
         report = werewolf_report(games, operations=records, bootstrap_samples=samples, seed=seed)
     elif snapshot.get("format") == "tournament":
-        versions = {
-            model: sorted({
-                attempt["returned_model"]
-                for row in records if row["model"] == model
-                for attempt in row["attempts"] if attempt["returned_model"]
-            })
-            for model in snapshot["models"]
-        }
-        report = hanabi_tournament_report(
-            games, requests=records, candidates=snapshot["models"],
-            fixed_field=snapshot.get("fixed_field", HANABI_REFERENCE_MODELS),
-            current_field=snapshot.get("current_field"),
-            first_encounter=first_encounter_fields(snapshot),
-            bot=snapshot.get("bot_version"), model_versions=versions, samples=samples, seed=seed,
+        report = build_hanabi_tournament_report(
+            snapshot, games, records, samples=samples, seed=seed,
         )
+        report["pairing_scope"] = snapshot.get("pairing_scope", "all")
     else:
         report = pilot_report(games, requests=records, models=snapshot["models"], samples=samples, seed=seed)
     report["timing"] = {"evaluator_execution": "serial", "games": timings}
     report["provider"] = snapshot["provider"]
     report["requested_models"] = snapshot["requested_models"]
     version = {"werewolf": 3, "hanabi": 5}[snapshot["game"]]
+    if snapshot["game"] == "hanabi" and snapshot.get("format") == "tournament":
+        version = 6
     return f"{snapshot['game']}-live-scorer-v{version}", report

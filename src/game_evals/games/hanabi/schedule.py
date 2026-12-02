@@ -20,6 +20,7 @@ def _schedule(
     *,
     playability_every: int,
     include_bot: bool,
+    include_model_pairs: bool = True,
 ) -> list[dict]:
     if not include_bot and len(models) != 3:
         raise ValueError("The Hanabi pilot requires three distinct model IDs")
@@ -34,7 +35,7 @@ def _schedule(
     if type(playability_every) is not int or playability_every < 1:
         raise ValueError("playability_every must be a positive integer")
 
-    lineups = list(product(models, repeat=2))
+    lineups = list(product(models, repeat=2)) if include_model_pairs else []
     if include_bot:
         for model in models:
             lineups.extend(((model, BOT_VERSION), (BOT_VERSION, model)))
@@ -81,9 +82,23 @@ def tournament_schedule(
     *,
     playability_every: int,
     models: Sequence[str] = MODELS,
+    pairing_scope: str = "all",
 ) -> list[dict]:
-    """Schedule all ordered model pairs and both bot seats for each model."""
-    return _schedule(deal_seeds, models, playability_every=playability_every, include_bot=True)
+    """Schedule both bot seats for each model, with model pairs included by default."""
+    if pairing_scope not in ("all", "bot_only"):
+        raise ValueError("Hanabi tournament pairing_scope must be 'all' or 'bot_only'")
+    return _schedule(
+        deal_seeds, models, playability_every=playability_every, include_bot=True,
+        include_model_pairs=pairing_scope == "all",
+    )
+
+
+def tournament_pairing_options(config):
+    if config.get("format") == "tournament":
+        return {"pairing_scope": config.get("pairing_scope", "all")}
+    if "pairing_scope" in config:
+        raise ValueError("pairing_scope requires a Hanabi tournament")
+    return {}
 
 
 def tournament_fields(config):
@@ -140,6 +155,7 @@ def resolve_schedule(snapshot: dict) -> list[dict]:
     if settings.get("partner_action") != PARTNER_CHECKPOINT_RULE:
         raise ValueError(f"Hanabi requires partner_action checkpoint rule {PARTNER_CHECKPOINT_RULE}")
     format_name = snapshot.get("format")
+    pairing_options = tournament_pairing_options(snapshot)
     first_encounter_fields(snapshot)
     if format_name == "pilot":
         schedule = pilot_schedule
@@ -154,4 +170,5 @@ def resolve_schedule(snapshot: dict) -> list[dict]:
         snapshot.get("deal_seeds", []),
         playability_every=settings.get("playability_every"),
         models=snapshot.get("models", MODELS),
+        **pairing_options,
     )

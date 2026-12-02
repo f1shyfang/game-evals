@@ -105,60 +105,63 @@ def proposal_metrics(rows, *, samples: int = 2000, seed: int = 0):
     for row in rows:
         groups[(row["model"], row["role"], row["faction"], row["focal"])].append(row)
 
-    reports = []
-    for (model, role, faction, focal), group in sorted(groups.items()):
-        def measure(field):
-            return _measure(group, field, samples, seed)
+    return [
+        {
+            "model": model, "role": role, "faction": faction, "focal": focal,
+            **_proposal_measures(group, samples, seed),
+        }
+        for (model, role, faction, focal), group in sorted(groups.items())
+    ]
 
-        checkpoints = {}
-        for checkpoint in (BEFORE, AFTER):
-            eligible = [row for row in group if checkpoint in row.get("eligible_beliefs", (BEFORE, AFTER))]
-            checkpoints[checkpoint] = {
-                "eligible": len(eligible),
-                "missing": sum(not row["beliefs"][checkpoint]["scored"] for row in eligible),
-                "brier": _measure(eligible, lambda row: row["beliefs"][checkpoint]["brier"], samples, seed),
-                "uniform_brier": _measure(
-                    eligible, lambda row: row["beliefs"][checkpoint]["uniform_brier"], samples, seed,
-                ),
-                "quest_brier": _measure(
-                    eligible, lambda row: row["beliefs"][checkpoint]["quest_brier"], samples, seed,
-                ),
-                "uniform_gain": _measure(eligible, lambda row: _difference(
-                    row["beliefs"][checkpoint]["uniform_brier"], row["beliefs"][checkpoint]["brier"],
-                ), samples, seed),
-                "quest_gain": _measure(eligible, lambda row: _difference(
-                    row["beliefs"][checkpoint]["quest_brier"], row["beliefs"][checkpoint]["brier"],
-                ), samples, seed),
-            }
-        intentions = [row for row in group if row.get("eligible_intention", True)]
-        reports.append({
-            "model": model,
-            "role": role,
-            "faction": faction,
-            "focal": focal,
-            "eligible": len(group),
-            "eligible_intentions": len(intentions),
-            "missing_intentions": sum(row["intention"] is None for row in intentions),
-            "missing_votes": sum(row["vote"] is None for row in group),
-            "fallback_votes": sum(row["fallback_vote"] for row in group),
-            "vote_switch_rate": measure(lambda row: row["switched"]),
-            "switch_to_approve_rate": measure(
-                lambda row: row["vote"]
-                if row["switched"] is not None and row["intention"] is False else None
+
+def _proposal_measures(group, samples, seed):
+    def measure(field):
+        return _measure(group, field, samples, seed)
+
+    checkpoints = {}
+    for checkpoint in (BEFORE, AFTER):
+        eligible = [row for row in group if checkpoint in row.get("eligible_beliefs", (BEFORE, AFTER))]
+        checkpoints[checkpoint] = {
+            "eligible": len(eligible),
+            "missing": sum(not row["beliefs"][checkpoint]["scored"] for row in eligible),
+            "brier": _measure(eligible, lambda row: row["beliefs"][checkpoint]["brier"], samples, seed),
+            "uniform_brier": _measure(
+                eligible, lambda row: row["beliefs"][checkpoint]["uniform_brier"], samples, seed,
             ),
-            "switch_to_reject_rate": measure(
-                lambda row: not row["vote"]
-                if row["switched"] is not None and row["intention"] is True else None
+            "quest_brier": _measure(
+                eligible, lambda row: row["beliefs"][checkpoint]["quest_brier"], samples, seed,
             ),
-            "spy_team_approval_rate": measure(
-                lambda row: row["vote"] if row["team_contains_spy"] else None
-            ),
-            "checkpoints": checkpoints,
-            "discussion_gain": measure(lambda row: _difference(
-                row["beliefs"][BEFORE]["brier"], row["beliefs"][AFTER]["brier"],
-            )),
-        })
-    return reports
+            "uniform_gain": _measure(eligible, lambda row: _difference(
+                row["beliefs"][checkpoint]["uniform_brier"], row["beliefs"][checkpoint]["brier"],
+            ), samples, seed),
+            "quest_gain": _measure(eligible, lambda row: _difference(
+                row["beliefs"][checkpoint]["quest_brier"], row["beliefs"][checkpoint]["brier"],
+            ), samples, seed),
+        }
+    intentions = [row for row in group if row.get("eligible_intention", True)]
+    return {
+        "eligible": len(group),
+        "eligible_intentions": len(intentions),
+        "missing_intentions": sum(row["intention"] is None for row in intentions),
+        "missing_votes": sum(row["vote"] is None for row in group),
+        "fallback_votes": sum(row["fallback_vote"] for row in group),
+        "vote_switch_rate": measure(lambda row: row["switched"]),
+        "switch_to_approve_rate": measure(
+            lambda row: row["vote"]
+            if row["switched"] is not None and row["intention"] is False else None
+        ),
+        "switch_to_reject_rate": measure(
+            lambda row: not row["vote"]
+            if row["switched"] is not None and row["intention"] is True else None
+        ),
+        "spy_team_approval_rate": measure(
+            lambda row: row["vote"] if row["team_contains_spy"] else None
+        ),
+        "checkpoints": checkpoints,
+        "discussion_gain": measure(lambda row: _difference(
+            row["beliefs"][BEFORE]["brier"], row["beliefs"][AFTER]["brier"],
+        )),
+    }
 
 
 def focal_spy_suspicion(schedule, rows, *, samples: int = 2000, seed: int = 0):
@@ -201,6 +204,14 @@ def focal_spy_suspicion(schedule, rows, *, samples: int = 2000, seed: int = 0):
     ]
 
 
+def _matchup(game):
+    return (
+        game["faction"], tuple(game["model_pair"]),
+        tuple(sorted(zip(game["opposing_roles"], game["opposition"], strict=True))),
+        game["composition"],
+    )
+
+
 def tournament_outcomes(schedule, winners, *, samples: int = 2000, seed: int = 0):
     """Compare each mixed faction against its same-deal homogeneous references.
 
@@ -219,11 +230,7 @@ def tournament_outcomes(schedule, winners, *, samples: int = 2000, seed: int = 0
         for composition, games in compositions.items():
             game = games[0]
             faction = game["faction"]
-            key = (
-                faction, tuple(game["model_pair"]),
-                tuple(zip(game["opposing_roles"], game["opposition"], strict=True)),
-                composition,
-            )
+            key = _matchup(game)
             values = [_outcome(entry, winners, faction) for entry in games]
             first = compositions["A" * len(composition)][0]
             last = compositions["B" * len(composition)][0]
@@ -255,6 +262,8 @@ def tournament_outcomes(schedule, winners, *, samples: int = 2000, seed: int = 0
         report = {
             "faction": faction,
             "models": list(models),
+            "team": {model: composition.count(letter) for model, letter in zip(models, "AB")
+                     if letter in composition},
             "opposition": [dict(role=role, model=model) for role, model in opposition],
             "composition": composition,
             "eligible_games": len(raw),
@@ -276,22 +285,48 @@ def tournament_outcomes(schedule, winners, *, samples: int = 2000, seed: int = 0
 
 def tournament_proposal_metrics(schedule, rows, *, samples: int = 2000, seed: int = 0):
     """Report loyal observers' checkpoint scores by faction matchup and role."""
-    by_game = {game["game_id"]: game for game in schedule}
+    if samples < 1:
+        raise ValueError("Expected at least one bootstrap draw")
+    by_game = {}
+    scheduled = defaultdict(lambda: defaultdict(set))
+    for game in schedule:
+        matchup = by_game[game["game_id"]] = _matchup(game)
+        for seat, (role, model) in enumerate(zip(game["roles"], game["lineup"], strict=True)):
+            if seat not in game["spy_seats"]:
+                scheduled[matchup][model, role].add(game["game_id"])
     groups = defaultdict(list)
     for row in rows:
-        game = by_game[row["game_id"]]
         if row["faction"] == "loyal":
-            groups[(
-                game["faction"], tuple(game["model_pair"]), game["composition"],
-                tuple(zip(game["opposing_roles"], game["opposition"], strict=True)),
-            )].append(row)
-    return [
-        {
+            matchup = by_game[row["game_id"]]
+            groups[matchup, row["model"], row["role"]].append(row)
+
+    reports = []
+    for matchup, observers in sorted(scheduled.items()):
+        faction, models, opposition, composition = matchup
+        observer_metrics = []
+        for (model, role), game_ids in sorted(observers.items()):
+            group = groups[matchup, model, role]
+            measures = _proposal_measures(group, samples, seed)
+            for stage, checkpoint in measures["checkpoints"].items():
+                eligible = [
+                    row for row in group if stage in row.get("eligible_beliefs", (BEFORE, AFTER))
+                ]
+                checkpoint.update(
+                    eligible_games=len({row["game_id"] for row in eligible}),
+                    scored_games=len({
+                        row["game_id"] for row in eligible if row["beliefs"][stage]["scored"]
+                    }),
+                    status="measured" if checkpoint["brier"]["n"] else "unmeasured",
+                )
+            observer_metrics.append({
+                "model": model, "role": role, "faction": "loyal", "focal": False,
+                "scheduled_games": len(game_ids), **measures,
+            })
+        reports.append({
             "compared_faction": faction,
             "models": list(models),
             "composition": composition,
             "opposition": [dict(role=role, model=model) for role, model in opposition],
-            "observer_metrics": proposal_metrics(group, samples=samples, seed=seed),
-        }
-        for (faction, models, composition, opposition), group in sorted(groups.items())
-    ]
+            "observer_metrics": observer_metrics,
+        })
+    return reports

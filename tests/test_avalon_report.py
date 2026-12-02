@@ -5,7 +5,8 @@ from math import isclose
 from pathlib import Path
 
 from game_evals.experiment import create_run
-from game_evals.games.avalon.probes import AFTER, BEFORE, BELIEFS, INTENTION
+from game_evals.games.avalon.outcomes import tournament_outcomes, tournament_proposal_metrics
+from game_evals.games.avalon.probes import AFTER, BEFORE, BELIEFS, INTENTION, score_proposal
 from game_evals.providers import ModelResult, OfflineAdapter
 from game_evals.runner import execute_run, get_snapshot, score_run
 from game_evals.store import open_store
@@ -91,11 +92,20 @@ def test_pilot_counts_reached_probes_and_joins_public_ballot(tmp_path):
 def test_tournament_scores_completed_matches_and_retains_unplayed_matches(tmp_path):
     with open_store(":memory:") as db:
         run_id = create_run(db, config(tmp_path / "tournament.toml", tournament=True))
-        # Each game reaches five rejected proposals. Stop after the first loyal matchup's eight games.
+        schedule = get_snapshot(db, run_id)["schedule"]
+        spy_start = next(index for index, game in enumerate(schedule) if game["faction"] == "spy")
+        spy_game = schedule[spy_start]
+        missing_seat = spy_game["roles"].index("servant")
+        # Finish all loyal matchups and the first spy matchup, leaving two spy matchups unplayed.
         requests_per_game = 5 * (1 + 10 + 5 + 15)
-        execute_run(db, run_id, adapter=BallotScript(False), stop_after=8 * requests_per_game)
+        execute_run(
+            db, run_id, adapter=BallotScript(False, missing_seat=missing_seat),
+            stop_after=(spy_start + 4) * requests_per_game,
+        )
 
-        report = score_run(db, run_id, SETTINGS)["report"]
+        scored = score_run(db, run_id, SETTINGS)
+        assert scored["scorer_version"] == "avalon-live-scorer-v3"
+        report = scored["report"]
         first = report["game_results"][0]
         relevant = [row for row in report["compositions"] if row["faction"] == "loyal"
                     and row["models"] == first["model_pair"]]
@@ -106,6 +116,101 @@ def test_tournament_scores_completed_matches_and_retains_unplayed_matches(tmp_pa
         assert mixed["incomplete_matched_sets"] == 0
         assert any(row["incomplete_matched_sets"] for row in report["compositions"]
                    if row["faction"] == "spy" and row["composition"] == "AB")
-        assert report["measurements"]["games"][0]["completed_games"] == 8
-        assert report["measurements"]["games"][0]["incomplete_games"] == 28
-        assert report["matchup_proposal_metrics"]
+        assert report["measurements"]["games"][0]["completed_games"] == 28
+        assert report["measurements"]["games"][0]["incomplete_games"] == 8
+
+        profiles = {
+            row["model"]: row["factions"] for row in report["measurements"]["capability_profile"]
+        }
+        for model, factions in profiles.items():
+            assert set(factions) == {"loyal", "spy"}
+            for faction, profile in factions.items():
+                assert profile["outcomes"] == [
+                    row for row in report["compositions"]
+                    if row["faction"] == faction and model in row["team"]
+                ]
+                assert profile["capabilities"]["deception"] == {"status": "unmeasured"}
+                assert profile["capabilities"]["negotiation"] == {"status": "unmeasured"}
+                assert all(
+                    (row["role"] in {"assassin", "morgana"}) == (faction == "spy")
+                    for row in profile["capabilities"]["instruction following"].get("results", [])
+                )
+            assert not factions["spy"]["role_predictions"]
+            assert factions["spy"]["capabilities"]["deductive reasoning"] == {"status": "unmeasured"}
+        first_model, second_model = first["model_pair"]
+        assert mixed["team"] == {first_model: 2, second_model: 1}
+        assert mixed in profiles[first_model]["loyal"]["outcomes"]
+        homogeneous = next(row for row in relevant if row["composition"] == "AAA")
+        assert homogeneous["team"] == {first_model: 3}
+        assert homogeneous not in profiles[second_model]["loyal"]["outcomes"]
+        spy_mixed = next(row for row in profiles[first_model]["spy"]["outcomes"]
+                         if row["composition"] == "AB" and row["models"] == spy_game["model_pair"])
+        assert spy_mixed["team"] == {first_model: 1, second_model: 1}
+        assert spy_mixed["win_rate"] == {"n": 2, "deals": 1, "mean": 1, "ci95": None}
+        assert spy_mixed["difference_pp"] == {"n": 1, "deals": 1, "mean": 0, "ci95": None}
+
+        observer_model = spy_game["lineup"][missing_seat]
+        loyal = profiles[observer_model]["loyal"]
+        observer = next(row for row in loyal["role_predictions"]
+                        if row["compared_faction"] == "spy" and row["composition"] == "AB"
+                        and row["models"] == spy_mixed["models"] and row["observer_role"] == "servant")
+        assert observer["observer_faction"] == "loyal"
+        assert observer["opposition"] == spy_mixed["opposition"]
+        assert observer["scheduled_games"] == 2
+        before, after = (observer["checkpoints"][stage] for stage in (BEFORE, AFTER))
+        assert (before["status"], before["eligible"], before["missing"]) == ("measured", 10, 0)
+        assert (before["eligible_games"], before["scored_games"]) == (2, 2)
+        assert (after["status"], after["eligible"], after["missing"]) == ("unmeasured", 10, 10)
+        assert (after["eligible_games"], after["scored_games"]) == (2, 0)
+        assert after["brier"] == {"n": 0, "deals": 0, "mean": None, "ci95": None}
+        assert observer in loyal["capabilities"]["deductive reasoning"]["results"]
+        assert any(
+            checkpoint["status"] == "unmeasured" and checkpoint["eligible_games"] == 0
+            for profile in profiles.values() for row in profile["loyal"]["role_predictions"]
+            for checkpoint in row["checkpoints"].values()
+        )
+
+
+def test_tournament_uncertainty_groups_opposition_by_role_across_deals(tmp_path):
+    with open_store(":memory:") as db:
+        run_id = create_run(db, config(tmp_path / "tournament.toml", tournament=True))
+        schedule = get_snapshot(db, run_id)["schedule"][:8]
+    other_deal = []
+    for game in schedule:
+        left, right = sorted(game["spy_seats"])
+        roles, lineup = game["roles"].copy(), game["lineup"].copy()
+        roles[left], roles[right] = roles[right], roles[left]
+        lineup[left], lineup[right] = lineup[right], lineup[left]
+        other_deal.append({
+            **game, "game_id": f"other/{game['game_id']}", "match_id": "other",
+            "deal_id": "other", "roles": roles, "lineup": lineup,
+            "opposing_roles": [roles[left], roles[right]],
+            "opposition": [lineup[left], lineup[right]],
+        })
+    games = schedule + other_deal
+    winners = {game["game_id"]: "loyal" for game in schedule}
+    winners.update({game["game_id"]: "spy" for game in other_deal})
+    outcomes = tournament_outcomes(games, winners, samples=20)
+    mixed = next(row for row in outcomes if row["composition"] == "AAB")
+    assert len(outcomes) == 4
+    assert mixed["win_rate"] == {"n": 6, "deals": 2, "mean": .5, "ci95": [0, 1]}
+    assert mixed["difference_pp"] == {"n": 2, "deals": 2, "mean": 0, "ci95": [0, 0]}
+
+    rows = []
+    for game in (schedule[0], other_deal[0]):
+        servant = game["roles"].index("servant")
+        rows.extend(score_proposal(
+            game, {"proposal_id": "p1", "team": [0, 1], "earlier_quests": []}, [{
+                "game_id": game["game_id"], "proposal_id": "p1", "checkpoint": BEFORE,
+                "seat": servant, "task": BELIEFS,
+                "value": {str(seat): 50 for seat in range(5) if seat != servant},
+            }],
+        ))
+    matchups = tournament_proposal_metrics(games, rows, samples=20)
+    assert len(matchups) == 4
+    homogeneous = next(row for row in matchups if row["composition"] == "AAA")
+    observer = next(row for row in homogeneous["observer_metrics"] if row["role"] == "servant")
+    assert observer["scheduled_games"] == 2
+    assert observer["checkpoints"][BEFORE]["brier"] == {
+        "n": 2, "deals": 2, "mean": .25, "ci95": [.25, .25],
+    }

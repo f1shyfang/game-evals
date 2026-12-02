@@ -121,6 +121,34 @@ def test_hanabi_uses_ordered_seat_then_equal_partner_weights_and_common_deals():
     bot_match = next(row for row in result["paired_differences"] if row["partner"] == bot)
     approx(bot_match["estimate"], 5)
     assert [row["estimate"] for row in bot_match["by_seat"]] == [4, 6]
+    control, = result["bot_partner_comparisons"]
+    assert control["direction_agreement"] == "unresolved"
+    assert control["bot_difference"]["cases"] == 0
+    assert control["bot_difference"]["left_setups_outside_common"] == 1
+
+
+@pytest.mark.parametrize(("partner_advantage", "agreement"), [
+    (3, "same_direction"), (-3, "opposite_directions"), (0, "unresolved"),
+])
+def test_bot_and_model_partner_differences_share_both_seats_and_deals(partner_advantage, agreement):
+    games = []
+    for deal in ("one", "two", "bot-only"):
+        for partner, advantage in (("bot-v1", 2), ("c", partner_advantage)):
+            if partner == "c" and deal == "bot-only":
+                continue
+            for model, points in (("a", 10 + advantage), ("b", 10)):
+                for lineup in ((model, partner), (partner, model)):
+                    games.append(hanabi(deal, lineup, points))
+    report = hanabi_tournament_report(
+        games, candidates=("a", "b"), fixed_field=("a", "b", "c"),
+        current_field=("a", "b", "c"), bot="bot-v1", samples=20,
+    )
+    comparison, = report["bot_partner_comparisons"]
+    assert comparison["direction_agreement"] == agreement
+    assert comparison["bot_difference"]["estimate"] == 2
+    assert comparison["partner_difference"]["estimate"] == partner_advantage
+    assert comparison["bot_difference"]["cases"] == comparison["partner_difference"]["cases"] == 2
+    assert comparison["bot_difference"]["left_setups_outside_common"] == 1
 
 
 def test_field_headline_keeps_bot_and_self_play_separate_and_discloses_counts():

@@ -36,6 +36,16 @@ The native six-seat Avalon pilot runs 108 matched games across six deals. The fi
 
 For an expanded Hanabi tournament, list every entrant under `models` in the tournament TOML. Set `fixed_field` and `current_field` to the model IDs whose partner scores should contribute to each headline. Both lists are frozen with the run. When all three original benchmark models are present they form the default fixed field. The current field defaults to the full roster. Each deal runs all ordered model pairings plus both seat directions with the reference bot. A four-model tournament therefore schedules 24 games per deal.
 
+Set `pairing_scope = "bot_only"` in a Hanabi tournament TOML to run each model with the reference bot in both seat directions on every deal. The default is `"all"`. Standalone bot-only reports show zero scheduled model-versus-model games and leave self-play and cross-play scores unavailable.
+
+To reuse a saved pilot, run the bot-only tournament on the same deals in the same database, then combine the games with the following command.
+
+```sh
+game-evals score-hanabi-tournament PILOT_RUN_ID TOURNAMENT_RUN_ID
+```
+
+The command appends a report to the tournament run and records which source supplied each game. When both runs contain the same deal, ordered pair and repeat, a completed game takes precedence. The pilot supplies the game when completion status is tied. The report compares each candidate pair with the bot and with each shared model partner on deals and repeats completed in both seat directions. Direction agreement stays unresolved when either paired interval includes zero or cannot be estimated.
+
 For a first-encounter Hanabi tournament, declare both `development_field` and `held_out_partners` before running. The lists must be disjoint. The first-encounter report compares team scores with the held-out partners across both seat directions on matched deals.
 
 Hanabi pilot and tournament measurements include a `forecast_cases` table. Each row identifies the game, seat, model, partner, checkpoint and repeat, along with availability of the prediction and scoring key and whether the engine supplied the target action.

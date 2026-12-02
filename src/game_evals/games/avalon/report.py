@@ -7,8 +7,9 @@ from ...live_games import binding
 from ...live_reporting import operations_for
 from ...live_runner import restore_game
 from ...scoring.metrics import rate
-from ...scoring.pilot import pilot_report
+from ...scoring.pilot import CAPABILITIES, pilot_report
 from ...scoring.tournament import avalon_tournament_report
+from .engine import SPY_ROLES
 from .outcomes import focal_spy_suspicion, pilot_outcomes, proposal_metrics, tournament_proposal_metrics
 from .probes import AFTER, BEFORE, BELIEFS, INTENTION, score_proposal
 
@@ -86,6 +87,63 @@ def _capabilities(shared, metrics, suspicion):
             }
 
 
+def _tournament_capability_profile(report):
+    """Attribute outcomes to varied teammates and forecasts to the observing model."""
+    outcomes = defaultdict(list)
+    for row in report["compositions"]:
+        for model in row["team"]:
+            outcomes[model, row["faction"]].append(row)
+
+    predictions = defaultdict(list)
+    for matchup in report["matchup_proposal_metrics"]:
+        context = {key: value for key, value in matchup.items() if key != "observer_metrics"}
+        for observer in matchup["observer_metrics"]:
+            predictions[observer["model"], observer["faction"]].append({
+                **context,
+                "observer_faction": observer["faction"],
+                "observer_role": observer["role"],
+                "scheduled_games": observer["scheduled_games"],
+                "checkpoints": observer["checkpoints"],
+                "discussion_gain": observer["discussion_gain"],
+            })
+
+    compliance = defaultdict(list)
+    for game in report["measurements"]["games"]:
+        for row in game["operating_by_model"]:
+            legality = row["first_attempt_legality"]
+            if legality["denominator"]:
+                faction = "spy" if row["role"] in SPY_ROLES else "loyal"
+                compliance[row["model"], faction].append({
+                    "role": row["role"], "metric": "first_attempt_legality",
+                    "unit": "fraction", "direction": "higher", **legality,
+                })
+
+    profiles = []
+    for model in report["models"]:
+        factions = {}
+        for faction in ("loyal", "spy"):
+            role_predictions = predictions[model, faction]
+            capabilities = {name: {"status": "unmeasured"} for name in CAPABILITIES}
+            # The pilot measures ordinary deduction from servants' forecasts.
+            deduction = [
+                row for row in role_predictions if row["observer_role"] == "servant"
+                and any(checkpoint["brier"]["n"] for checkpoint in row["checkpoints"].values())
+            ]
+            if deduction:
+                capabilities["deductive reasoning"] = {"status": "measured", "results": deduction}
+            if compliance[model, faction]:
+                capabilities["instruction following"] = {
+                    "status": "measured", "results": compliance[model, faction],
+                }
+            factions[faction] = {
+                "outcomes": outcomes[model, faction],
+                "role_predictions": role_predictions,
+                "capabilities": capabilities,
+            }
+        profiles.append({"model": model, "game": "avalon", "factions": factions})
+    return profiles
+
+
 def score(db, run_id, snapshot, settings):
     """Build a report over the entire frozen schedule, including unfinished games."""
     live = binding(snapshot)
@@ -134,13 +192,15 @@ def score(db, run_id, snapshot, settings):
             games, requests=records, models=models, model_versions=model_versions, **options,
         )
         report["matchup_proposal_metrics"] = tournament_proposal_metrics(games, proposals, **options)
-        _capabilities(report["measurements"], metrics, [])
+        report["measurements"]["capability_profile"] = _tournament_capability_profile(report)
+        scorer_version = "avalon-live-scorer-v3"
     else:
         winners = {game["game_id"]: game["winner"] for game in games}
         suspicion = focal_spy_suspicion(games, proposals, **options)
         report = pilot_report(games, requests=records, models=models, **options)
         report.update(pilot_outcomes(games, winners, **options), focal_spy_suspicion=suspicion)
         _capabilities(report, metrics, suspicion)
+        scorer_version = "avalon-live-scorer-v2"
 
     report.update(
         game="avalon", format=snapshot.get("format", "pilot"), game_results=games,
@@ -149,4 +209,4 @@ def score(db, run_id, snapshot, settings):
         provider=snapshot["provider"], requested_models=snapshot["requested_models"],
         model_versions=model_versions,
     )
-    return "avalon-live-scorer-v2", report
+    return scorer_version, report

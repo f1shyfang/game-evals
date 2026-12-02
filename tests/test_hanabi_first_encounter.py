@@ -70,7 +70,7 @@ def test_first_encounter_scores_from_the_saved_split_and_retains_ordinary_runs(t
 
         execute_run(db, run_id)
         saved = score_run(db, run_id, SETTINGS)
-        assert saved["scorer_version"] == "hanabi-live-scorer-v5"
+        assert saved["scorer_version"] == "hanabi-live-scorer-v6"
         evidence = saved["report"]["first_encounter"]
         assert evidence["held_out_partners"] == ["x"]
         assert set(evidence["models"]) == {"a", "b"}
@@ -100,7 +100,7 @@ def test_first_encounter_scores_from_the_saved_split_and_retains_ordinary_runs(t
             assert profile["capabilities"]["adaptability"] == {"status": "unmeasured"}
 
         ordinary = score_run(db, ordinary_id, SETTINGS)
-        assert ordinary["scorer_version"] == "hanabi-live-scorer-v5"
+        assert ordinary["scorer_version"] == "hanabi-live-scorer-v6"
         assert "first_encounter" not in ordinary["report"]
 
 

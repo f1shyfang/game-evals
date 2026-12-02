@@ -121,6 +121,31 @@ def _common_partner_scores(scores):
     return {key: average(values[key] for values in scores.values()) for key in common}
 
 
+def _bot_partner_comparison(paired, left, right, bot, partner, **settings):
+    """Compare both candidates with the bot and a third model on identical setups."""
+    common = (paired[left][bot].keys() & paired[right][bot].keys()
+              & paired[left][partner].keys() & paired[right][partner].keys())
+    comparisons = {}
+    for control in (bot, partner):
+        a, b = paired[left][control], paired[right][control]
+        comparisons[control] = {
+            **matched({key: a[key] for key in common}, {key: b[key] for key in common}, **settings),
+            "left_setups_outside_common": len(a) - len(common),
+            "right_setups_outside_common": len(b) - len(common),
+        }
+    bot_order = comparisons[bot]["ordering"]
+    partner_order = comparisons[partner]["ordering"]
+    agreement = "unresolved"
+    if "unresolved" not in (bot_order, partner_order):
+        agreement = "same_direction" if bot_order == partner_order else "opposite_directions"
+    return {
+        "left": left, "right": right, "bot": bot, "partner": partner,
+        "comparison": "left minus right", "unit": "team points",
+        "bot_difference": comparisons[bot], "partner_difference": comparisons[partner],
+        "direction_agreement": agreement,
+    }
+
+
 def _first_encounter_report(rows_by_pair, ordered, candidates, split, **settings):
     partners = split["held_out_partners"]
     by_pair = {tuple(row["lineup"]): row for row in ordered}
@@ -253,6 +278,12 @@ def hanabi_tournament_report(games, *, requests=(), candidates=BENCHMARK_MODELS,
             for model, partners in summaries.items() for partner, summary in partners.items()
         ],
         "paired_differences": comparisons,
+        "bot_partner_comparisons": [
+            _bot_partner_comparison(paired, left, right, bot, partner, **settings)
+            for left, right in combinations(non_bot_models, 2)
+            for partner in dict.fromkeys((*fixed_field, *current_field))
+            if bot and partner not in (left, right) and partner not in bot_ids
+        ],
         "field_differences": [
             {
                 "field": field, "left": left, "right": right, "comparison": "left minus right",

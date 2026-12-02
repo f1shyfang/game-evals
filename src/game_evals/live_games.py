@@ -128,6 +128,8 @@ class Hanabi:
         format = config.get("format", "pilot")
         if format not in {"pilot", "tournament"}:
             raise ValueError("Hanabi format must be pilot or tournament")
+        pairing_options = hanabi_schedule.tournament_pairing_options(config)
+        config.update(pairing_options)
         config.update(hanabi_schedule.first_encounter_fields(config))
         if format == "tournament":
             config.update(hanabi_schedule.tournament_fields(config))
@@ -138,7 +140,7 @@ class Hanabi:
             raise ValueError("Unavailable Hanabi bot version")
         return make(
             config.get("deal_seeds", []), playability_every=settings["playability_every"],
-            models=config["models"],
+            models=config["models"], **pairing_options,
         )
 
     def new_game(self, entry):

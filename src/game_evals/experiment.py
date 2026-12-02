@@ -34,6 +34,10 @@ def load_experiment(path):
         raise ValueError("Experiment schema_version must be 1")
     if snapshot.get("mode") not in {"replay", "live"}:
         raise ValueError("Experiment mode must be replay or live")
+    if "pairing_scope" in snapshot and (
+        snapshot["mode"] != "live" or snapshot.get("game") != "hanabi"
+    ):
+        raise ValueError("pairing_scope requires a Hanabi tournament")
     models = snapshot.get("models", [])
     if not isinstance(models, list) or not models or any(
         not isinstance(model, str) or not model for model in models
