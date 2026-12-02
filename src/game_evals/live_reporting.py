@@ -40,12 +40,14 @@ def operations_for(db, entry, snapshot, log, rows):
     return records
 
 
-def score_hanabi(entry, state, log, rows, records):
+def score_hanabi(entry, state, log, rows, records, *, partner_history_probe=False):
     game = {
         **entry, "game": "hanabi", "team_score": state["team_score"],
         "status": "complete" if state["terminal"] else "incomplete",
         "hints_used": sum(event["action"]["type"] == "hint" for event in state["events"]),
     }
+    if partner_history_probe:
+        game["partner_history_probe"] = True
     for row, record in zip(rows, records, strict=True):
         record["partner"] = entry["lineup"][1 - record["seat"]]
         if record["kind"] != "forecast":
@@ -67,6 +69,16 @@ def score_hanabi(entry, state, log, rows, records):
         else:
             turn = key["target_turn"]
             record["fallback_target"] = turn < len(log) and log[turn]["author"] == "engine"
+            if "history_evidence" in key:
+                evidence = key["history_evidence"]
+                record.update(
+                    target_turn=turn, history_evidence=evidence,
+                    fallback_hint=log[turn - 1]["author"] == "engine",
+                    history_fallback=any(
+                        log[pair[index]]["author"] == "engine"
+                        for pair in evidence for index in ("hint_turn", "response_turn")
+                    ),
+                )
     return game
 
 
@@ -84,7 +96,9 @@ def read_live_game(db, run_id, entry, engine, snapshot):
         (run_id, game_id),
     ).fetchone()
     if snapshot["game"] == "hanabi":
-        game = score_hanabi(entry, state, log, rows, ops)
+        game = score_hanabi(
+            entry, state, log, rows, ops, partner_history_probe=snapshot.get("partner_history_probe", False),
+        )
     else:
         responses = {
             row["checkpoint"]: json.loads(row["response"])
@@ -147,7 +161,9 @@ def build_live_report(db, run_id, snapshot, settings):
     report["timing"] = {"evaluator_execution": "serial", "games": timings}
     report["provider"] = snapshot["provider"]
     report["requested_models"] = snapshot["requested_models"]
-    version = {"werewolf": 4, "hanabi": 7}[snapshot["game"]]
+    version = {"werewolf": 5, "hanabi": 7}[snapshot["game"]]
     if snapshot["game"] == "hanabi" and snapshot.get("format") == "tournament":
         version = 8
+    if snapshot["game"] == "hanabi" and snapshot.get("partner_history_probe"):
+        version += 2
     return f"{snapshot['game']}-live-scorer-v{version}", report

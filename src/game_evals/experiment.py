@@ -44,6 +44,10 @@ def load_experiment(path):
     if snapshot.get("mode") not in {"replay", "live"}:
         raise ValueError("Experiment mode must be replay or live")
     validate_max_output_tokens(snapshot)
+    if "partner_history_probe" in snapshot and (
+        snapshot["mode"] != "live" or snapshot.get("game") != "hanabi"
+    ):
+        raise ValueError("partner_history_probe requires a live Hanabi experiment")
     if "pairing_scope" in snapshot and (
         snapshot["mode"] != "live" or snapshot.get("game") != "hanabi"
     ):

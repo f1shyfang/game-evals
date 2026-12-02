@@ -125,6 +125,7 @@ class Hanabi:
         })
         if settings.get("partner_action") != "after_each_nonterminal_hint":
             raise ValueError("Hanabi partner forecasts follow each nonterminal hint")
+        hanabi_schedule.validate_history_setting(config)
         format = config.get("format", "pilot")
         if format not in {"pilot", "tournament"}:
             raise ValueError("Hanabi format must be pilot or tournament")
@@ -156,7 +157,10 @@ class Hanabi:
         return 0
 
     def probes(self, state, cursor, entry, config):
-        for checkpoint in hanabi_checkpoints(state, playability_every=entry["playability_every"]):
+        for checkpoint in hanabi_checkpoints(
+            state, playability_every=entry["playability_every"],
+            partner_history_probe=config.get("partner_history_probe", False),
+        ):
             task = checkpoint["task"]
             request = hanabi_probe_request(checkpoint)
             yield Probe(

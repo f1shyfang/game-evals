@@ -31,6 +31,8 @@ def _validate_runs(pilot, tournament, engine):
     ):
         if pilot.get(field) != tournament.get(field):
             raise ValueError(f"Hanabi runs have incompatible {field}")
+    if pilot.get("partner_history_probe", False) != tournament.get("partner_history_probe", False):
+        raise ValueError("Hanabi runs have incompatible partner_history_probe settings")
     rules_version(engine, tournament)
     if tournament["checkpoints"].get("partner_action") != PARTNER_CHECKPOINT_RULE:
         raise ValueError("Unavailable Hanabi partner_action checkpoint rule")
@@ -193,5 +195,7 @@ def score_hanabi_tournament(db, pilot_run_id, tournament_run_id, settings):
     )
     return {
         "pilot_run_id": pilot_run_id, "tournament_run_id": tournament_run_id,
-        "scorer_version": SCORER_VERSION, "settings": settings, "report": report,
+        "scorer_version": ("hanabi-tournament-reuse-scorer-v3" if tournament.get("partner_history_probe")
+                           else SCORER_VERSION),
+        "settings": settings, "report": report,
     }

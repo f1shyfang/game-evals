@@ -145,12 +145,18 @@ def first_encounter_fields(config):
     return fields
 
 
+def validate_history_setting(config):
+    if type(config.get("partner_history_probe", False)) is not bool:
+        raise ValueError("partner_history_probe must be a boolean")
+
+
 def resolve_schedule(snapshot: dict) -> list[dict]:
     """Validate the versioned Hanabi settings and materialize the frozen games."""
     if snapshot.get("rules_version") != RULES_VERSION:
         raise ValueError(f"Hanabi requires rules_version {RULES_VERSION}")
     if snapshot.get("prompt_version") != PROMPT_VERSION:
         raise ValueError(f"Hanabi requires prompt_version {PROMPT_VERSION}")
+    validate_history_setting(snapshot)
     settings = snapshot.get("checkpoints", {})
     if settings.get("partner_action") != PARTNER_CHECKPOINT_RULE:
         raise ValueError(f"Hanabi requires partner_action checkpoint rule {PARTNER_CHECKPOINT_RULE}")

@@ -9,6 +9,11 @@ from .engine import Action, State, is_playable, seat_view
 
 OWN_PLAYABILITY = "slot_playability"
 PARTNER_ACTION = "partner_action"
+PARTNER_ACTION_HISTORY_PRESENT = "partner_action_history_present"
+PARTNER_ACTION_HISTORY_OMITTED = "partner_action_history_omitted"
+PARTNER_ACTION_TASKS = frozenset({
+    PARTNER_ACTION, PARTNER_ACTION_HISTORY_PRESENT, PARTNER_ACTION_HISTORY_OMITTED,
+})
 OTHER = "other"
 PROMPT_VERSION = "hanabi-seat-and-probes-v1"
 PARTNER_CHECKPOINT_RULE = "after_each_nonterminal_hint"
@@ -18,12 +23,62 @@ def _play_category(slot: int) -> str:
     return f"play:{slot}"
 
 
-def checkpoints(state: State, *, playability_every: int) -> list[dict]:
+def _history_probes(partner_probe: dict) -> list[dict]:
+    view = partner_probe["view"]
+    earlier_events = view["events"][:-1]
+    observer = partner_probe["seat"]
+    target = partner_probe["scoring_key"]["target_seat"]
+    history = []
+    evidence = []
+    for hint, response in zip(earlier_events, earlier_events[1:]):
+        if (
+            hint["seat"] != observer or hint["action"]["type"] != "hint"
+            or hint["target"] != target or response["seat"] != target
+        ):
+            continue
+        history.append({
+            "hint": {field: hint[field] for field in (
+                "turn", "seat", "action", "target", "matched_slots",
+            )},
+            "response": {field: response[field] for field in (
+                "turn", "seat", "action", "target", "matched_slots", "card", "successful",
+            ) if field in response},
+        })
+        evidence.append({"hint_turn": hint["turn"], "response_turn": response["turn"]})
+    if not history:
+        return []
+
+    reduced_view = {**view, "events": view["events"][-1:]}
+    turn = view["turn"]
+    key = {
+        **partner_probe["scoring_key"],
+        "history_pair_id": f"turn:{turn}:partner_history",
+        "history_evidence": evidence,
+    }
+    return [
+        deepcopy({
+            **partner_probe,
+            "checkpoint_id": f"turn:{turn}:{task}",
+            "task": task,
+            "view": probe_view,
+            "scoring_key": key,
+        })
+        for task, probe_view in (
+            (PARTNER_ACTION_HISTORY_PRESENT, {**reduced_view, "partner_history": history}),
+            (PARTNER_ACTION_HISTORY_OMITTED, reduced_view),
+        )
+    ]
+
+
+def checkpoints(
+    state: State, *, playability_every: int, partner_history_probe: bool = False,
+) -> list[dict]:
     """Build private probes available now, before the next action is accepted.
 
     The experiment snapshots the interval. A value of N samples turns 0, N,
     2N, etc. After every legal hint that leaves another turn, the hint-giver
-    forecasts what the partner will do. Keep each scoring key on the scorer side.
+    forecasts what the partner will do. The optional pair varies access to
+    earlier hint responses. Keep each scoring key on the scorer side.
     """
     if type(playability_every) is not int or playability_every < 1:
         raise ValueError("playability_every must be a positive integer")
@@ -55,24 +110,25 @@ def checkpoints(state: State, *, playability_every: int) -> list[dict]:
     previous = state["events"][-1] if state["events"] else None
     if previous and previous["action"]["type"] == "hint":
         observer = previous["seat"]
-        result.append(
-            {
-                "checkpoint_id": f"turn:{turn}:{PARTNER_ACTION}",
-                "event_cutoff": len(state["events"]),
-                "seat": observer,
-                "task": PARTNER_ACTION,
-                "prompt": (
-                    "Predict your partner's next action. Assign probabilities totaling 1 "
-                    "over playing each occupied slot and taking any other action."
-                ),
-                "categories": [
-                    *(_play_category(i) for i in range(len(state["hands"][actor]))),
-                    OTHER,
-                ],
-                "view": seat_view(state, observer),
-                "scoring_key": {"target_seat": actor, "target_turn": turn},
-            }
-        )
+        partner_probe = {
+            "checkpoint_id": f"turn:{turn}:{PARTNER_ACTION}",
+            "event_cutoff": len(state["events"]),
+            "seat": observer,
+            "task": PARTNER_ACTION,
+            "prompt": (
+                "Predict your partner's next action. Assign probabilities totaling 1 "
+                "over playing each occupied slot and taking any other action."
+            ),
+            "categories": [
+                *(_play_category(i) for i in range(len(state["hands"][actor]))),
+                OTHER,
+            ],
+            "view": seat_view(state, observer),
+            "scoring_key": {"target_seat": actor, "target_turn": turn},
+        }
+        result.append(partner_probe)
+        if partner_history_probe:
+            result.extend(_history_probes(partner_probe))
     return result
 
 
@@ -94,7 +150,9 @@ def probe_request(checkpoint: dict) -> dict:
     targets = checkpoint["categories"]
     if task == OWN_PLAYABILITY:
         example = dict.fromkeys(targets, 0.5)
-    elif task == PARTNER_ACTION:
+    elif task in PARTNER_ACTION_TASKS:
+        # The history condition is private metadata. Only the evidence varies in the payload.
+        task = PARTNER_ACTION
         example = {target: float(target == OTHER) for target in targets}
     else:
         raise ValueError("unknown Hanabi forecast task")
@@ -111,7 +169,7 @@ def probe_request(checkpoint: dict) -> dict:
 
 def validate_probe(task: str, targets: list[str], response) -> dict[str, float]:
     values = _probabilities(targets, response)
-    if task == PARTNER_ACTION:
+    if task in PARTNER_ACTION_TASKS:
         if not isclose(sum(values), 1.0, rel_tol=0.0, abs_tol=1e-9):
             raise ValueError("partner forecast probabilities must sum to one")
     elif task != OWN_PLAYABILITY:
@@ -150,7 +208,7 @@ def forecast_truth(checkpoint: dict, state: State) -> list[bool] | None:
     key = checkpoint["scoring_key"]
     if checkpoint["task"] == OWN_PLAYABILITY:
         return list(key["playable"])
-    if checkpoint["task"] != PARTNER_ACTION:
+    if checkpoint["task"] not in PARTNER_ACTION_TASKS:
         raise ValueError("unknown Hanabi forecast task")
     cutoff = checkpoint["event_cutoff"]
     if cutoff >= len(state["events"]):

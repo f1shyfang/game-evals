@@ -16,7 +16,7 @@ SOURCE_SETTINGS = (
     "deal_seeds", "set_count", "seed", "checkpoints", "checkpoint_rule",
     "pre_discussion_tasks", "post_discussion_tasks", "adapter_module",
     "word_limit", "discussion_rounds", "runoff_defense_rounds", "advocated_choices",
-    "bot_version", "pricing", "max_output_tokens",
+    "bot_version", "partner_history_probe", "pricing", "max_output_tokens",
     "validation_retries", "service", "max_actions", "fixture", "repeat_decision", "clue_pairs",
 )
 
@@ -253,6 +253,13 @@ def _live_evidence(source, report):
         comparisons.extend({
             "unit": "mean binary Brier", "comparison": "left minus right", **row,
         } for row in _paired_for(report.get("matched_beliefs", ()), model))
+        if "reveal_revisions" in report:
+            revisions = report["reveal_revisions"]
+            comparisons.extend({
+                "metric": "faction_reveal_belief_revision", "unit": "mean binary Brier",
+                "direction": "lower change indicates improved accuracy",
+                "comparison": revisions["attribution"], **row,
+            } for row in revisions["by_model_role"] if row["model"] == model)
         yield model, {
             "returned_models": sorted({
                 *report.get("model_versions", {}).get(model, ()), *_returned_models(operating),

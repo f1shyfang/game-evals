@@ -5,6 +5,7 @@ from collections import defaultdict
 from collections.abc import Mapping
 from itertools import combinations
 
+from .hanabi_history import CONDITIONS as HISTORY_TASKS, hanabi_history_report
 from .metrics import average, brier, calibration_bins, clustered, index_rows, matched, percentile, rate
 from .replay import BENCHMARK_MODELS, _repeat_summary
 from .usage import operating_report
@@ -18,7 +19,7 @@ CAPABILITIES = {
     "negotiation": {},
     "deception": {"avalon": "discussion", "werewolf": "discussion"},
     "long-horizon planning": {},
-    "adaptability": {},
+    "adaptability": {"hanabi": "partner_history_gain"},
     "context retention": {},
     "communication efficiency": {"hanabi": "team_score_and_hints"},
     "instruction following": {"avalon": "compliance", "hanabi": "compliance",
@@ -419,7 +420,7 @@ def pilot_report(games, *, requests=(), ballots=(), models=BENCHMARK_MODELS,
             grouped[group][view["candidate"]].append(view)
     forecast_groups = defaultdict(list)
     for row in requests:
-        if row["kind"] == "forecast" and row.get("metric"):
+        if row["kind"] == "forecast" and row.get("metric") and row["metric"] not in HISTORY_TASKS:
             parent = games[row["game_id"]]
             group = (parent["game"], row["model"], row.get("role"), row.get("partner"),
                      row["metric"], row.get("stage"))
@@ -496,6 +497,8 @@ def pilot_report(games, *, requests=(), ballots=(), models=BENCHMARK_MODELS,
             ],
         }
         if game == "hanabi":
+            if any(row.get("partner_history_probe") for row in game_rows):
+                summary["partner_history"] = hanabi_history_report(game_rows, group_requests, **settings)
             summary["communication_efficiency"] = list(
                 _communication_efficiency(grouped, result["models"], **settings),
             )
@@ -506,6 +509,8 @@ def pilot_report(games, *, requests=(), ballots=(), models=BENCHMARK_MODELS,
                     "seat": row["seat"], "model": row["model"],
                     "partner": games[row["game_id"]]["lineup"][1 - row["seat"]],
                     "metric": row["metric"],
+                    **{key: row[key] for key in ("target_turn", "history_evidence", "fallback_hint",
+                                                 "history_fallback") if key in row},
                     "prediction_available": row.get("probabilities") is not None,
                     "truth_available": row.get("truth") is not None,
                     "fallback_target": bool(row.get("fallback_target")),
@@ -553,6 +558,14 @@ def _profile(games, models):
                     measures = [
                         row for row in game["communication_efficiency"]
                         if model in (row["left"], row["right"]) and row["paired_cases"]
+                    ]
+                elif metric == "partner_history_gain":
+                    history = game.get("partner_history", {})
+                    measures = [
+                        {"metric": metric, "unit": history["unit"], "direction": history["direction"],
+                         "comparison": history["comparison"], **row}
+                        for row in history.get("by_model_partner", ())
+                        if row["model"] == model and row["paired_cases"]
                     ]
                 elif metric == "matched_outcomes":
                     measures = [

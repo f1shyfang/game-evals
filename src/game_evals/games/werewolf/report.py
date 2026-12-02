@@ -2,9 +2,8 @@
 
 from collections import defaultdict
 from itertools import combinations
-from statistics import mean
 
-from game_evals.scoring.metrics import average, brier, matched, rate
+from game_evals.scoring.metrics import average, brier, clustered, matched, rate
 from game_evals.scoring.pilot import pilot_report as summarize_pilot
 from game_evals.scoring.usage import operating_report
 
@@ -92,6 +91,34 @@ def _belief_shift(before: dict | None, after: dict | None) -> dict:
     return dict(sorted(shifts.items()))
 
 
+def _reveal_revision(checkpoint: dict, belief: dict, previous: tuple[dict, dict] | None) -> dict:
+    events = checkpoint["view"]["events"]
+    reveal = events[-1]
+    prior_checkpoint, prior_belief = previous if previous is not None else (None, None)
+    new_events = events[len(prior_checkpoint["view"]["events"]):] if prior_checkpoint else []
+    shifts = _belief_shift(prior_belief, belief)
+    for shift in shifts.values():
+        start, end = shift["wolf_probability_before"], shift["wolf_probability_after"]
+        truth = shift["wolf"]
+        shift["brier_before"] = (start - truth) ** 2 if start is not None else None
+        shift["brier_after"] = (end - truth) ** 2 if end is not None else None
+        shift["brier_change"] = (
+            shift["brier_after"] - shift["brier_before"] if None not in (start, end) else None
+        )
+    return {
+        "previous_checkpoint": prior_checkpoint["id"] if prior_checkpoint else None,
+        "previous_stage": prior_checkpoint["stage"] if prior_checkpoint else None,
+        "reveal": {
+            "cause": reveal["cause"],
+            "target": reveal["target"],
+            "faction": reveal["faction"],
+            "public_ballots": [event["decision_id"] for event in new_events if event["kind"] == "ballot"],
+            "private_checks": [event["target"] for event in new_events if event["kind"] == "alignment_check"],
+        },
+        "reveal_revision": shifts,
+    }
+
+
 def score_game(
     entry: dict,
     state: dict,
@@ -141,11 +168,9 @@ def score_game(
                 **belief,
             }
             if stage == REVEAL:
-                previous = previous_beliefs.get(seat)
-                belief_row["previous_checkpoint"] = previous["checkpoint"] if previous else None
-                belief_row["reveal_revision"] = _belief_shift(previous, belief)
+                belief_row.update(_reveal_revision(checkpoint, belief, previous_beliefs.get(seat)))
             belief_rows.append(belief_row)
-            previous_beliefs[seat] = belief_row
+            previous_beliefs[seat] = checkpoint, belief
         if stage in (BEFORE, AFTER):
             row = decisions.setdefault((decision_id, seat), row_base)
             if belief is not None:
@@ -341,6 +366,71 @@ def _matched_beliefs(games: list[dict], scheduled_probes: set | None, *, samples
             }
 
 
+def _reveal_summary(games: list[dict], scheduled_probes: set | None, *, samples: int, seed: int) -> dict:
+    groups = defaultdict(list)
+    for game in games:
+        for row in game["beliefs"]:
+            if row["stage"] != REVEAL:
+                continue
+            reveal = row["reveal"]
+            scheduled = scheduled_probes is None or all(
+                (game["game_id"], checkpoint_id) in scheduled_probes
+                for checkpoint_id in (row["previous_checkpoint"], row["checkpoint"])
+            )
+            targets_by_group = defaultdict(list)
+            for target in row["reveal_revision"].values():
+                targets_by_group[target["group_before"], target["group_after"]].append(target)
+            for (before, after), targets in targets_by_group.items():
+                key = (
+                    row["model"], row["role"], reveal["cause"], bool(reveal["public_ballots"]),
+                    bool(reveal["private_checks"]), before, after,
+                )
+                groups[key].append((scheduled, game["game_id"], game["deal_id"], targets))
+
+    summaries = []
+    for (model, role, cause, ballot, check, before, after), pairs in sorted(groups.items()):
+        eligible = [(game_id, deal_id, pair) for scheduled, game_id, deal_id, pair in pairs if scheduled]
+        scored = [
+            (game_id, deal_id, pair) for game_id, deal_id, pair in eligible
+            if all(target["brier_change"] is not None for target in pair)
+        ]
+        targets = [target for _, _, pair in scored for target in pair]
+        brier_change = clustered(
+            ((deal_id, target["brier_change"]) for _, deal_id, pair in scored for target in pair),
+            samples=samples, seed=seed, weight_cases=True,
+        )
+        summaries.append({
+            "model": model,
+            "role": role,
+            "cause": cause,
+            "public_ballot": ballot,
+            "private_check": check,
+            "group_before": before,
+            "group_after": after,
+            "pair_coverage": rate(len(scored), len(eligible)),
+            "target_coverage": rate(len(targets), sum(len(pair) for _, _, pair in eligible)),
+            "unscheduled_pairs": len(pairs) - len(eligible),
+            "scored_games": len({game_id for game_id, _, _ in scored}),
+            "scored_deals": brier_change["clusters"],
+            "mean_brier_before": average(target["brier_before"] for target in targets),
+            "mean_brier_after": average(target["brier_after"] for target in targets),
+            "mean_brier_change": brier_change["estimate"],
+            "brier_change_interval_95": brier_change["interval_95"],
+            "mean_wolf_probability_change": average(
+                target["wolf_probability_change"] for target in targets
+            ),
+        })
+    return {
+        "attribution": (
+            "Descriptive changes across the interval from the prior belief checkpoint to the "
+            "public faction reveal. The interval can also include a public ballot or a "
+            "seer-private check. Means weight each paired surviving target equally. "
+            "Brier change is after minus before, with a 95% bootstrap interval clustered by deal."
+        ),
+        "by_model_role": summaries,
+    }
+
+
 def pilot_report(games, *, operations=None, bootstrap_samples=1000, seed=0) -> dict:
     """Join Werewolf-specific results to the shared live scoreboard.
 
@@ -431,6 +521,7 @@ def pilot_report(games, *, operations=None, bootstrap_samples=1000, seed=0) -> d
     return {
         "game_results": games,
         "probe_coverage": _probe_coverage(games, scheduled_probes),
+        "reveal_revisions": _reveal_summary(games, scheduled_probes, **options),
         "matched_beliefs": list(_matched_beliefs(games, scheduled_probes, **options)),
         **shared,
     }

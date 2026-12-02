@@ -54,6 +54,10 @@ Hanabi’s `communication_efficiency` rows compare team points and hints used on
 
 Five-player Avalon tournament reports identify each candidate’s partners and opposition by role. The fixed reference field starts with the three benchmark models. Set `current_field` to a list of active model names to use a different comparison field. Each role’s headline weights the eligible matchups equally. The report lists the contributing game IDs, separates all-seat self-play, and gives deal-based uncertainty when enough deals are available.
 
+Set `partner_history_probe = true` at the top of a Hanabi experiment to measure how earlier responses to hints affect a later partner-action forecast. Two private forecasts use the same current board and latest hint. One also shows the partner’s responses to earlier hints from that observer. The report subtracts the history-present Brier score from the history-omitted score on the same next action. Positive values indicate better prediction with the supplied history. Reusing pilot games requires the same probe setting in both runs.
+
+Werewolf reveal reports compare beliefs about surviving targets across consecutive checkpoints. They identify the revealed faction, any intervening public ballot and any new private seer check, and report changes by observer role. These changes describe the full interval between forecasts.
+
 The Werewolf fixture uses `[advocated_choices]` to designate ballot targets before play. Reports count voters who switched toward or away from each target and those who stayed aligned. They disclose missing intentions, fallback ballots and unavailable runoff targets. The choices are private to the scorer. A switch describes the voter's response across the whole discussion. Establishing a speaker's persuasiveness would require evidence about that speaker's contribution.
 
 To measure live outcome consistency, set `repeats` in the experiment TOML. The scorer groups games that started from the same setup and reports how much their outcomes varied. Repeated live games can produce different speeches, moves, and histories.

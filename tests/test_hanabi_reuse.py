@@ -109,6 +109,7 @@ def update_snapshot(db, run_id, snapshot):
     ("prompt_version", "different", "prompt_version"),
     ("rules_version", "different", "rules_version"),
     ("max_actions", 4, "max_actions"),
+    ("partner_history_probe", True, "partner_history_probe"),
     ("checkpoints", {"playability_every": 5}, "checkpoints"),
 ])
 def test_compatibility_uses_frozen_settings(tmp_path, field, value, error):
