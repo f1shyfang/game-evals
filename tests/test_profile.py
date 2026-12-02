@@ -53,6 +53,14 @@ def test_profile_preserves_evidence_from_each_pilot(tmp_path):
         ids = [row["report_id"] for row in scores]
         profile = build_profile(db, ids)
         assert db.execute("SELECT COUNT(*) FROM reports").fetchone()[0] == len(ids)
+        saved = hanabi["report"]
+        for row in saved["capability_profile"]:
+            assert row["capabilities"]["probabilistic reasoning"]["status"] == "measured"
+            row["capabilities"]["probabilistic reasoning"] = {"status": "unmeasured"}
+        legacy_id = save_report(db, get_snapshot(db, hanabi["run_id"]),
+                                {**hanabi, "scorer_version": "hanabi-live-scorer-v2"}, saved)
+        recovered = build_profile(db, [legacy_id])["models"][MODEL]["hanabi"]
+        assert recovered["capabilities"]["probabilistic reasoning"]["other_report_ids"] == [legacy_id]
         shared_fields = ("bootstrap", "models", "operating", "games", "capability_profile")
         nested_report = dict(wolf["report"])
         nested_report["shared"] = {key: nested_report.pop(key) for key in shared_fields}

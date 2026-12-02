@@ -20,10 +20,12 @@ def _schedule(
     playability_every: int,
     include_bot: bool,
 ) -> list[dict]:
-    if len(models) != 3 or any(not isinstance(model, str) or not model for model in models):
-        raise ValueError("expected three distinct model IDs")
-    if len(set(models)) != 3 or BOT_VERSION in models:
-        raise ValueError("expected three distinct model IDs")
+    if not include_bot and len(models) != 3:
+        raise ValueError("The Hanabi pilot requires three distinct model IDs")
+    if not models or isinstance(models, str) or any(
+        not isinstance(model, str) or not model.strip() for model in models
+    ) or len(set(models)) != len(models) or BOT_VERSION in models:
+        raise ValueError("Expected distinct, nonempty model IDs separate from the reference bot")
     if not deal_seeds or any(type(seed) is not int for seed in deal_seeds):
         raise ValueError("supply a nonempty sequence of integer deal seeds")
     if len(set(deal_seeds)) != len(deal_seeds):
@@ -79,8 +81,23 @@ def tournament_schedule(
     playability_every: int,
     models: Sequence[str] = MODELS,
 ) -> list[dict]:
-    """Reuse compatible pilot game IDs and add six ordered model-bot pairings."""
+    """Schedule all ordered model pairs and both bot seats for each model."""
     return _schedule(deal_seeds, models, playability_every=playability_every, include_bot=True)
+
+
+def tournament_fields(config):
+    """Resolve which scheduled partners contribute to each cross-play headline."""
+    roster = config.get("models", MODELS)
+    reference = MODELS if set(MODELS) <= set(roster) else roster
+    fields = {}
+    for name, default in (("fixed_field", reference), ("current_field", roster)):
+        members = config.get(name, default)
+        if not isinstance(members, (list, tuple)) or not members or any(
+            not isinstance(model, str) or model not in roster for model in members
+        ) or len(members) != len(set(members)):
+            raise ValueError(f"{name} must be a nonempty list of distinct models in the tournament roster")
+        fields[name] = list(members)
+    return fields
 
 
 def resolve_schedule(snapshot: dict) -> list[dict]:
@@ -98,6 +115,7 @@ def resolve_schedule(snapshot: dict) -> list[dict]:
     elif format_name == "tournament":
         if snapshot.get("bot_version") != BOT_VERSION:
             raise ValueError(f"Hanabi tournament requires bot_version {BOT_VERSION}")
+        tournament_fields(snapshot)
         schedule = tournament_schedule
     else:
         raise ValueError("Hanabi format must be pilot or tournament")

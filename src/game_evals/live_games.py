@@ -127,7 +127,11 @@ class Hanabi:
         format = config.get("format", "pilot")
         if format not in {"pilot", "tournament"}:
             raise ValueError("Hanabi format must be pilot or tournament")
-        make = hanabi_schedule.tournament_schedule if format == "tournament" else hanabi_schedule.pilot_schedule
+        if format == "tournament":
+            config.update(hanabi_schedule.tournament_fields(config))
+            make = hanabi_schedule.tournament_schedule
+        else:
+            make = hanabi_schedule.pilot_schedule
         if config.get("bot_version", hanabi_bot.BOT_VERSION) != hanabi_bot.BOT_VERSION:
             raise ValueError("Unavailable Hanabi bot version")
         return make(

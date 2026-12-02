@@ -34,6 +34,8 @@ The full replay development schedule enumerates both servant seats and both cond
 
 The native six-seat Avalon pilot runs 108 matched games across six deals. The five-seat tournament runs 180 games across five deals, varying loyal and spy lineups separately. Both development profiles use two discussion rounds of up to 40 words per speaker per round. Score a run with `game-evals score RUN_ID` to join private beliefs and vote intentions to public ballots and faction outcomes. The offline adapter supplies deterministic actions and forecasts for verifying the pipeline. To run an alternate rules implementation, set `adapter_module` to a Python module exposing a `binding()` factory.
 
+For an expanded Hanabi tournament, list every entrant under `models` in the tournament TOML. Set `fixed_field` and `current_field` to the model IDs whose partner scores should contribute to each headline. Both lists are frozen with the run. When all three original benchmark models are present they form the default fixed field. The current field defaults to the full roster. Each deal runs all ordered model pairings plus both seat directions with the reference bot. A four-model tournament therefore schedules 24 games per deal.
+
 ## Run paid experiments
 
 The optional `openai` install extra enables the Responses API adapter. Paid experiments require an OpenAI project credential with access to the configured models and a frozen pricing basis in TOML. Reports include requested and returned IDs, usage, and cost estimates for observed attempts.

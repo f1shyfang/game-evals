@@ -237,6 +237,34 @@ class HanabiScheduleTests(unittest.TestCase):
             self.assertTrue(all(game["deal"] == rows[0]["deal"] for game in rows))
         self.assertEqual(tournament, json.loads(json.dumps(tournament)))
 
+    def test_expanded_tournament_freezes_fields_and_scores_the_same_deals(self):
+        from tempfile import TemporaryDirectory
+        from game_evals.runner import get_snapshot
+
+        source = Path(__file__).resolve().parents[1] / "experiments" / "hanabi_tournament.toml"
+        roster = [*MODELS, "entrant"]
+        current = [MODELS[0], "entrant"]
+        config = source.read_text().replace(json.dumps(list(MODELS)), json.dumps(roster))
+        config = config.replace("deal_seeds = [11, 12]", "deal_seeds = [11]")
+        config = config.replace("[checkpoints]", f"current_field = {json.dumps(current)}\n[checkpoints]")
+        with TemporaryDirectory() as folder, open_store(":memory:") as db:
+            path = Path(folder) / "experiment.toml"
+            path.write_text(config)
+            run = create_run(db, path)
+            snapshot = get_snapshot(db, run)
+            self.assertEqual(len(snapshot["schedule"]), 24)
+            self.assertEqual(snapshot["fixed_field"], list(MODELS))
+            self.assertEqual(snapshot["current_field"], current)
+            path.write_text(config.replace('"entrant"]\n[checkpoints]', '"unknown"]\n[checkpoints]'))
+            with self.assertRaisesRegex(ValueError, "current_field"):
+                create_run(db, path)
+            report = score_run(db, run, {"bootstrap_samples": 5, "bootstrap_seed": 0})["report"]
+            self.assertEqual(report["fields"]["fixed_reference"]["members"], list(MODELS))
+            self.assertEqual(report["fields"]["current"]["members"], current)
+            for name, expected in (("current", [MODELS[0]]), ("fixed_reference", list(MODELS))):
+                self.assertEqual(report["fields"][name]["models"]["entrant"]["eligible_partners"], expected)
+            self.assertEqual(len(report["ordered_pairings"]), 24)
+
     def test_reference_policy_is_legal_and_replayable_using_only_seat_views(self):
         for seed in (11, 12):
             deal = make_deal(seed, starting_seat=seed % 2)

@@ -106,6 +106,12 @@ def _replay_evidence(source, report, requested):
 
 
 def _annotate_live_capabilities(pilot, capabilities, forecasts):
+    if pilot == "hanabi":
+        # Earlier scorer versions kept the forecast but missed its capability label.
+        playability = [row for row in forecasts if row["metric"] in {"slot_playability", "own_playability"}
+                       and row["scored_predictions"]]
+        if playability:
+            capabilities["probabilistic reasoning"] = {"status": "measured", "results": playability}
     if pilot == "werewolf":
         beliefs = [
             row for row in forecasts

@@ -10,7 +10,7 @@ from .usage import operating_report
 
 CAPABILITIES = {
     "deductive reasoning": {"avalon": "servant_spy_belief", "werewolf": "villager_belief"},
-    "probabilistic reasoning": {"hanabi": "own_playability"},
+    "probabilistic reasoning": {"hanabi": "slot_playability"},
     "theory of mind": {"hanabi": "partner_action"},
     "cooperation": {"hanabi": "matched_outcomes"},
     "persuasion": {"werewolf": "discussion"},
@@ -391,8 +391,9 @@ def _profile(games, models):
             ]
             for capability, by_game in CAPABILITIES.items():
                 metric = by_game.get(game["game"])
+                metrics = {metric, "own_playability"} if metric == "slot_playability" else {metric}
                 measures = [row for row in game["forecasts"] if row["model"] == model
-                            and row["metric"] == metric and row["scored_predictions"]]
+                            and row["metric"] in metrics and row["scored_predictions"]]
                 if metric == "discussion":
                     measures = [
                         {"role": row["role"], "metric": field, "direction": "higher",
