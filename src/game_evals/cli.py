@@ -25,6 +25,8 @@ def parser():
         help="SQLite path (default: .game-evals.sqlite3 or GAME_EVALS_DB)",
     )
     sub = command.add_subparsers(dest="command", required=True)
+    plan = sub.add_parser("plan", help="Preview the resolved experiment schedule offline")
+    plan.add_argument("experiment")
     start = sub.add_parser("run", help="Freeze a TOML experiment and execute it")
     start.add_argument("experiment")
     resume = sub.add_parser("resume", help="Continue a run using its frozen experiment")
@@ -69,6 +71,10 @@ def emit(payload):
 def main(argv=None):
     args = parser().parse_args(argv)
     try:
+        if args.command == "plan":
+            from .plan import plan_experiment
+            emit(plan_experiment(args.experiment))
+            return 0
         with open_store(args.db) as db:
             if args.command == "export-report":
                 from .markdown_report import render_score_report

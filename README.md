@@ -21,6 +21,15 @@ Use `--db PATH` before a subcommand or set `GAME_EVALS_DB` to select the databas
 
 ## Run the offline pilots
 
+Preview a schedule before collecting results. The command resolves the same experiment as `run` in memory, leaves the run database untouched, and makes zero provider calls.
+
+```sh
+game-evals plan experiments/avalon_replay_dev.toml
+game-evals plan experiments/live_avalon_tournament.toml
+```
+
+The JSON lists the experiment settings and workload. Replay request counts are exact before retries. Live game counts and lineups are fixed in advance. Live action and forecast counts depend on play. For a held-out replay, supply the saved development repeat decision just as you would for collection.
+
 ```sh
 game-evals run experiments/runner_replay_development.toml
 game-evals run experiments/live_avalon.toml
