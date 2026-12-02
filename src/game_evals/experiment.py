@@ -15,6 +15,15 @@ def nonnegative_number(value):
     return type(value) in (int, float) and math.isfinite(value) and value >= 0
 
 
+def validate_max_output_tokens(config):
+    if "max_output_tokens" not in config:
+        return
+    if config.get("mode", "replay") != "replay":
+        raise ValueError("max_output_tokens requires replay mode")
+    if not positive_int(config["max_output_tokens"]):
+        raise ValueError("max_output_tokens must be a positive integer")
+
+
 def load_experiment(path):
     with Path(path).open("rb") as file:
         snapshot = tomllib.load(file)
@@ -34,6 +43,7 @@ def load_experiment(path):
         raise ValueError("Experiment schema_version must be 1")
     if snapshot.get("mode") not in {"replay", "live"}:
         raise ValueError("Experiment mode must be replay or live")
+    validate_max_output_tokens(snapshot)
     if "pairing_scope" in snapshot and (
         snapshot["mode"] != "live" or snapshot.get("game") != "hanabi"
     ):

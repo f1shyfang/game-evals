@@ -78,7 +78,7 @@ def test_recorded_acceptance_via_cli(tmp_path):
             assert game["usage"]["cost_usd_per_scored_prediction"] == 0
     inspected = cli(database, "inspect", *selection)
     assert [item["id"] for item in inspected["reports"]] == [1, 2, 3]
-    assert {item["scorer_version"] for item in inspected["reports"]} == {"avalon-replay-scorer-v5"}
+    assert {item["scorer_version"] for item in inspected["reports"]} == {"avalon-replay-scorer-v7"}
 
 
 def test_unknown_in_flight_attempt_is_preserved_and_retried(tmp_path):
@@ -246,7 +246,7 @@ def test_scored_development_run_exports_valid_held_out_settings_without_network(
         original_modified = path.stat().st_mtime_ns
         assert export_repeat_selection(db, report_id, path) == result
         assert path.stat().st_mtime_ns == original_modified
-        for legacy_version in ("avalon-replay-scorer-v1", "avalon-replay-scorer-v3"):
+        for legacy_version in ("avalon-replay-scorer-v1", "avalon-replay-scorer-v3", "avalon-replay-scorer-v5"):
             legacy_id = db.execute(
                 """INSERT INTO reports(run_id, scorer_version, settings, report)
                    SELECT run_id, ?, settings, report FROM reports WHERE id=?""",

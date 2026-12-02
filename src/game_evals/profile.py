@@ -16,7 +16,7 @@ SOURCE_SETTINGS = (
     "deal_seeds", "set_count", "seed", "checkpoints", "checkpoint_rule",
     "pre_discussion_tasks", "post_discussion_tasks", "adapter_module",
     "word_limit", "discussion_rounds", "runoff_defense_rounds", "advocated_choices",
-    "bot_version", "pricing",
+    "bot_version", "pricing", "max_output_tokens",
     "validation_retries", "service", "max_actions", "fixture", "repeat_decision", "clue_pairs",
 )
 

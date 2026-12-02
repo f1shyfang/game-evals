@@ -8,6 +8,7 @@ import pytest
 
 from game_evals.experiment import load_experiment
 from game_evals.games.avalon.probes import AFTER, BEFORE, BELIEFS, INTENTION
+from game_evals.games.avalon.schedule import MODELS
 from game_evals.live_games import binding, parse_json, rules_version
 
 EXPERIMENTS = Path(__file__).resolve().parents[1] / "experiments"
@@ -37,6 +38,58 @@ def test_native_profiles_freeze_balanced_matched_deals(suffix, size, total):
         baseline = deals[entry["deal_id"]]
         for field in ("roles", "spy_seats", "speaking_order", "seed", "word_limit", "rules_version"):
             assert entry[field] == baseline[field]
+
+
+def test_tournament_freezes_reference_assignments_across_new_entrants_and_current_fields():
+    snapshot = load_experiment(EXPERIMENTS / "live_avalon_tournament.toml")
+    baseline = binding(snapshot).schedule(snapshot)
+    baseline_by_id = {entry["game_id"]: entry for entry in baseline}
+
+    def freeze(entrant):
+        config = {**snapshot, "models": [*MODELS, entrant], "current_field": [MODELS[-1], entrant]}
+        schedule = binding(config).schedule(config)
+        assert config["fixed_field"] == list(MODELS)
+        assert config["current_field"] == [MODELS[-1], entrant]
+        for entry in schedule:
+            if "fixed_reference" in entry["scheduled_fields"]:
+                assert set(entry["opposition"]) <= set(MODELS)
+            if "current" in entry["scheduled_fields"]:
+                assert set(entry["opposition"]) <= set(config["current_field"])
+
+        assert {entry["game_id"] for entry in schedule} >= baseline_by_id.keys()
+        for entry in schedule:
+            if entry["game_id"] in baseline_by_id:
+                assert entry["lineup"] == baseline_by_id[entry["game_id"]]["lineup"]
+        return [
+            (entry["deal_id"], entry["faction"], entry["roles"], entry["speaking_order"],
+             ["entrant" if model == entrant else model for model in entry["lineup"]])
+            for entry in schedule if "fixed_reference" in entry["scheduled_fields"]
+            and entrant in entry["model_pair"]
+        ]
+
+    first = freeze("first")
+    assert first and first == freeze("second")
+
+
+def test_partial_reference_schedule_keeps_only_available_full_rotation_cells():
+    snapshot = load_experiment(EXPERIMENTS / "live_avalon_tournament.toml")
+    complete = {**snapshot, "models": [*MODELS, "candidate"]}
+    roster = [*MODELS[1:], "candidate"]
+    partial = {**snapshot, "models": roster}
+
+    def reference_cells(schedule):
+        return {
+            (row["deal_id"], row["faction"], tuple(row["lineup"]))
+            for row in schedule if "fixed_reference" in row["scheduled_fields"]
+            and set(row["lineup"]) <= set(roster) and set(row["model_pair"]) <= set(roster)
+        }
+
+    expected = reference_cells(binding(complete).schedule(complete))
+    schedule = binding(partial).schedule(partial)
+    assert expected and reference_cells(schedule) == expected
+    assert partial["fixed_field"] == list(MODELS)
+    assert partial["current_field"] == roster
+    assert any("current" in row["scheduled_fields"] and "candidate" in row["opposition"] for row in schedule)
 
 
 @pytest.mark.parametrize("suffix", ["", "_tournament"])

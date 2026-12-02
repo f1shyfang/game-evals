@@ -92,34 +92,80 @@ def pilot_schedule(
 
 
 def tournament_schedule(
-    manifests: Iterable[dict[str, Any]], models: Sequence[str] = MODELS
+    manifests: Iterable[dict[str, Any]], models: Sequence[str] = MODELS, *,
+    fixed_field: Sequence[str] = MODELS, current_field: Sequence[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Schedule both factions separately and balance every mixed team's seats."""
-    models = _models(models)
+    if len(models) < 2 or len(set(models)) != len(models) or not all(models):
+        raise ValueError("Expected at least two distinct model IDs")
+    reference = tuple(fixed_field)
+    roster = set(models)
+    current = tuple(models if current_field is None else current_field)
+    fields = {"fixed_reference": reference,
+              "current": reference if set(current) == set(reference) else current}
+    reference_pairs = list(combinations(reference, 2))
+    reference_models = set(reference)
+    available_reference = [model for model in reference if model in roster]
+    ordered_models = tuple(dict.fromkeys((*available_reference, *models)))
+    extra_pairs = [pair for pair in combinations(ordered_models, 2) if not set(pair) <= reference_models]
+    pairs = [(index, pair) for index, pair in enumerate((*reference_pairs, *extra_pairs))
+             if set(pair) <= roster]
     games = []
     for index, (deal_id, deal) in enumerate(_deals(manifests, 5)):
         spies = tuple(sorted(deal["spy_seats"]))
         loyal = tuple(seat for seat in range(5) if seat not in spies)
         for faction, seats, opposing_seats in (("loyal", loyal, spies), ("spy", spies, loyal)):
-            offsets = list(product(range(len(models)), repeat=len(opposing_seats) - 1))
-            for pair_idx, pair in enumerate(combinations(models, 2)):
-                cycle, start = divmod(index + pair_idx, len(models))
-                seat_offsets = (0, *offsets[cycle % len(offsets)])
-                opposition = tuple(models[(start + offset) % len(models)] for offset in seat_offsets)
-                match_id = f"{deal_id}/{faction}/pair-{pair_idx}"
-                for letters in product("AB", repeat=len(seats)):
-                    lineup = [""] * 5
-                    for seat, model in zip(opposing_seats, opposition):
-                        lineup[seat] = model
-                    for seat, letter in zip(seats, letters):
-                        lineup[seat] = pair[int(letter == "B")]
-                    games.append({
-                        **_entry(deal_id, deal, match_id, "".join(letters), lineup),
-                        "faction": faction,
-                        "model_pair": list(pair),
-                        "opposition": list(opposition),
-                        "opposing_roles": [deal["roles"][seat] for seat in opposing_seats],
-                        "compared_seats": list(seats),
-                        "composition": "".join(sorted(letters)),
-                    })
+            for pair_idx, pair in pairs:
+                oppositions = {}
+                for field_name, field in fields.items():
+                    if set(pair).intersection(field):
+                        opposition = _opposition(index, pair, field, len(opposing_seats))
+                        if set(opposition) <= roster:
+                            oppositions.setdefault(opposition, []).append(field_name)
+                for rotation, (opposition, field_names) in enumerate(oppositions.items()):
+                    match_id = f"{deal_id}/{faction}/pair-{pair_idx}"
+                    if rotation:
+                        match_id += f"/opposition-{rotation}"
+                    for letters in product("AB", repeat=len(seats)):
+                        lineup = [""] * 5
+                        for seat, model in zip(opposing_seats, opposition):
+                            lineup[seat] = model
+                        for seat, letter in zip(seats, letters):
+                            lineup[seat] = pair[int(letter == "B")]
+                        games.append({
+                            **_entry(deal_id, deal, match_id, "".join(letters), lineup),
+                            "faction": faction,
+                            "model_pair": list(pair),
+                            "opposition": list(opposition),
+                            "opposing_roles": [deal["roles"][seat] for seat in opposing_seats],
+                            "compared_seats": list(seats),
+                            "composition": "".join(sorted(letters)),
+                            "scheduled_fields": field_names,
+                        })
     return games
+
+
+def _opposition(index, pair, field, seat_count):
+    pair_indices = sorted(field.index(model) for model in pair if model in field)
+    if len(pair_indices) == 2:
+        offset = list(combinations(range(len(field)), 2)).index(tuple(pair_indices))
+    else:
+        # Every entrant faces the same rotation against a given reference teammate.
+        offset = pair_indices[0]
+    cycle, start = divmod(index + offset, len(field))
+    offsets = list(product(range(len(field)), repeat=seat_count - 1))
+    return tuple(field[(start + shift) % len(field)] for shift in (0, *offsets[cycle % len(offsets)]))
+
+
+def tournament_fields(config):
+    """Keep the benchmark reference membership even if a run lacks some members."""
+    roster = config["models"]
+    fixed = config.get("fixed_field", MODELS)
+    if not isinstance(fixed, (list, tuple)) or tuple(fixed) != MODELS:
+        raise ValueError("Avalon fixed_field must match the benchmark reference models")
+    current = config.get("current_field", roster)
+    if not isinstance(current, list) or not current or any(
+        not isinstance(model, str) or model not in roster for model in current
+    ) or len(set(current)) != len(current):
+        raise ValueError("Avalon current_field must list distinct tournament models")
+    return {"fixed_field": list(MODELS), "current_field": current}

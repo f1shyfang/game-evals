@@ -7,10 +7,12 @@ from pathlib import Path
 from game_evals.experiment import create_run
 from game_evals.games.avalon.outcomes import (
     proposal_metrics,
+    tournament_field_scores,
     tournament_outcomes,
     tournament_proposal_metrics,
 )
 from game_evals.games.avalon.probes import AFTER, BEFORE, BELIEFS, INTENTION, score_proposal
+from game_evals.games.avalon.schedule import MODELS
 from game_evals.providers import ModelResult, OfflineAdapter
 from game_evals.runner import execute_run, get_snapshot, score_run
 from game_evals.store import open_store
@@ -134,9 +136,19 @@ def test_tournament_scores_completed_matches_and_retains_unplayed_matches(tmp_pa
         )
 
         scored = score_run(db, run_id, SETTINGS)
-        assert scored["scorer_version"] == "avalon-live-scorer-v5"
+        assert scored["scorer_version"] == "avalon-live-scorer-v6"
         report = scored["report"]
+        assert report["fields"] == {
+            field: {"members": report["models"], "unscheduled_members": []}
+            for field in ("fixed_reference", "current")
+        }
+        assert report["bot_versions"] == []
+        assert report["experiment_settings"]["prompt_version"] == "avalon-seat-and-probes-v1"
+        assert report["experiment_settings"]["checkpoints"] == [BEFORE, AFTER]
+        assert report["deal_schedule"] == [{"repeat": 1, **entry} for entry in schedule]
         first = report["game_results"][0]
+        assert first["model_versions"] == {model: [model] for model in set(first["lineup"])}
+        assert all(not versions for versions in report["game_results"][-1]["model_versions"].values())
         relevant = [row for row in report["compositions"] if row["faction"] == "loyal"
                     and row["models"] == first["model_pair"]]
         mixed = next(row for row in relevant if row["composition"] == "AAB")
@@ -144,6 +156,13 @@ def test_tournament_scores_completed_matches_and_retains_unplayed_matches(tmp_pa
         assert mixed["weighted_reference"]["mean"] == 0
         assert mixed["difference_pp"] == {"n": 1, "deals": 1, "mean": 0, "ci95": None}
         assert mixed["incomplete_matched_sets"] == 0
+        assert len(mixed["complete_matched_sets"]) == 1
+        [matched_set] = mixed["complete_matched_sets"]
+        results = {game["game_id"]: game for game in report["game_results"]}
+        assert [results[game_id]["composition"] for game_id in matched_set["reference_game_ids"]] == [
+            "AAA", "BBB",
+        ]
+        assert set(matched_set["game_ids"]) == set(mixed["complete_game_ids"])
         assert any(row["incomplete_matched_sets"] for row in report["compositions"]
                    if row["faction"] == "spy" and row["composition"] == "AB")
         assert report["measurements"]["games"][0]["completed_games"] == 28
@@ -190,6 +209,7 @@ def test_tournament_scores_completed_matches_and_retains_unplayed_matches(tmp_pa
         before, after = (observer["checkpoints"][stage] for stage in (BEFORE, AFTER))
         assert (before["status"], before["eligible"], before["missing"]) == ("measured", 10, 0)
         assert (before["eligible_games"], before["scored_games"]) == (2, 2)
+        assert before["scored_game_ids"] == observer["game_ids"]
         assert before["calibration"] == [{
             "range": [0.5, 0.6], "targets": 40, "mean_prediction": 0.5, "observed_frequency": 0.5,
         }]
@@ -197,6 +217,7 @@ def test_tournament_scores_completed_matches_and_retains_unplayed_matches(tmp_pa
         assert (after["eligible_games"], after["scored_games"]) == (2, 0)
         assert after["brier"] == {"n": 0, "deals": 0, "mean": None, "ci95": None}
         assert after["calibration"] == []
+        assert after["scored_game_ids"] == []
         assert observer in loyal["capabilities"]["deductive reasoning"]["results"]
         assert any(
             checkpoint["status"] == "unmeasured" and checkpoint["eligible_games"] == 0
@@ -279,3 +300,82 @@ def test_tournament_uncertainty_groups_opposition_by_role_across_deals(tmp_path)
     assert observer["checkpoints"][BEFORE]["brier"] == {
         "n": 2, "deals": 2, "mean": .25, "ci95": [.25, .25],
     }
+
+
+def test_field_headline_weights_role_lineups_equally_and_preserves_complete_deals():
+    roles = ["merlin", "percival", "servant", "assassin", "morgana"]
+    lineup = ["candidate", "a", "b", "a", "b"]
+    entries = [
+        ("one-a", "one", lineup, "loyal"),
+        ("two-a", "two", lineup, "loyal"),
+        ("two-a-repeat", "two", lineup, "loyal"),
+        ("one-b", "one", [*lineup[:3], "b", "a"], "spy"),
+        ("two-b", "two", [*lineup[:3], "b", "a"], "spy"),
+        ("three-b", "three", [*lineup[:3], "b", "a"], None),
+        ("self", "one", ["candidate"] * 5, "loyal"),
+    ]
+    games = [
+        {"game_id": game, "deal_id": deal, "roles": roles, "lineup": models,
+         "faction": "loyal", "compared_seats": [0, 1, 2], "winner": winner}
+        for game, deal, models, winner in entries
+    ]
+    fields = {"fixed_reference": ["a", "b"], "current": ["candidate", "a"]}
+
+    def candidate_merlin():
+        results = tournament_field_scores(games, fields, roster={"candidate", "a", "b"}, samples=20, seed=0)
+        return next(row for row in results if (row["model"], row["role"]) == ("candidate", "merlin"))
+
+    row = candidate_merlin()
+    reference = row["fields"]["fixed_reference"]
+    assert reference["equal_matchup_score"] == 0.5
+    assert [cell["completed_games"] for cell in reference["matchups"]] == [3, 2]
+    assert reference["matchups"][1]["game_ids"] == ["one-b", "two-b", "three-b"]
+    assert reference["matchups"][1]["complete_game_ids"] == ["one-b", "two-b"]
+    assert reference["complete_deal_ids"] == ["one", "two"]
+    assert reference["complete_deal_estimate"]["interval_95"] == [0.5, 0.5]
+    assert reference["equal_matchup_ci95"] == [0.5, 0.5]
+    assert not reference["candidate_in_field"]
+    assert row["fields"]["current"]["candidate_in_field"]
+    assert row["fields"]["current"]["matchups"] == []
+    assert row["self_play"][0]["game_ids"] == ["self"]
+
+    partial_fields = {"fixed_reference": ["a", "b", "missing"], "current": ["a", "b"]}
+    scores = tournament_field_scores(games, partial_fields, roster={"candidate", "a", "b"}, samples=20, seed=0)
+    partial = next(row for row in scores if (row["model"], row["role"]) == ("candidate", "merlin"))["fields"]
+    assert partial["fixed_reference"]["matchups"] == reference["matchups"]
+    assert partial["fixed_reference"]["equal_matchup_score"] is None
+    assert partial["fixed_reference"]["equal_matchup_ci95"] is None
+    assert partial["current"]["equal_matchup_score"] == 0.5
+
+    games[3]["deal_id"], games[4]["deal_id"] = "other-one", "other-two"
+    games[3]["winner"] = "loyal"
+    reference = candidate_merlin()["fields"]["fixed_reference"]
+    assert reference["complete_deal_ids"] == []
+    assert reference["equal_matchup_score"] == 0.75
+    assert reference["equal_matchup_ci95"] == [0.5, 1]
+
+    games[3]["winner"] = games[4]["winner"] = None
+    reference = candidate_merlin()["fields"]["fixed_reference"]
+    assert reference["equal_matchup_score"] is None
+    assert reference["equal_matchup_ci95"] is None
+    assert reference["matchups_missing_completed_games"] == 1
+    assert reference["complete_deal_ids"] == []
+
+
+def test_saved_tournament_report_names_missing_reference_members(tmp_path):
+    path = config(tmp_path / "tournament.toml", tournament=True)
+    roster = [*MODELS[1:], "entrant"]
+    path.write_text(path.read_text().replace(
+        f"models = {json.dumps(MODELS)}", f"models = {json.dumps(roster)}",
+    ))
+    with open_store(":memory:") as db:
+        run_id = create_run(db, path)
+        report = score_run(db, run_id, SETTINGS)["report"]
+
+    assert report["fields"] == {
+        "fixed_reference": {"members": list(MODELS), "unscheduled_members": [MODELS[0]]},
+        "current": {"members": roster, "unscheduled_members": []},
+    }
+    assert any(row["fields"]["current"]["eligible_matchups"] for row in report["field_scores"])
+    assert all(row["fields"]["fixed_reference"]["equal_matchup_score"] is None
+               for row in report["field_scores"])

@@ -7,6 +7,7 @@ from collections import defaultdict
 from pathlib import Path
 from statistics import mean
 
+from ..experiment import validate_max_output_tokens
 from .forecast import (
     INSTRUCTIONS,
     PROMPT_VERSION,
@@ -90,6 +91,7 @@ def resolve_schedule(config, directory):
     directory = Path(directory)
     if config["experiment"] != "avalon_replay":
         raise ValueError("Expected an Avalon replay experiment")
+    validate_max_output_tokens(config)
     split = config["split"]
     fixture = config.get("fixture")
     configured_models = tuple(config["models"])
@@ -120,7 +122,9 @@ def resolve_schedule(config, directory):
                     f"{selection_path}"
                 )
             selection = json.loads(selection_path.read_text(encoding="utf-8"))
-        repeats = validate_repeat_selection(selection, manifest, requested_models)
+        repeats = validate_repeat_selection(
+            selection, manifest, requested_models, max_output_tokens=config.get("max_output_tokens"),
+        )
     else:
         selection = None
         repeats = 1 if fixture else 3
@@ -205,6 +209,7 @@ def _repeat_identity(row):
 
 def validate_development_snapshot(snapshot):
     """Require the frozen settings of a full paid development run."""
+    validate_max_output_tokens(snapshot)
     manifest = snapshot.get("dataset")
     if (
         snapshot.get("experiment") != "avalon_replay"
@@ -291,6 +296,7 @@ def choose_held_out_repeats(snapshot, schedule, responses, *, development_run_id
         "models": list(BENCHMARK_MODELS),
         "requested_models": snapshot["requested_models"].copy(),
         "reasoning_effort": REASONING_EFFORT,
+        **({"max_output_tokens": snapshot["max_output_tokens"]} if "max_output_tokens" in snapshot else {}),
         "condition": "with_dialogue",
         "eligible_development_predictions": len(expected),
         "missing_development_predictions": missing,
@@ -315,7 +321,7 @@ def _rank_repeats(scores):
     return rankings, 1 if stable and not tied else 3
 
 
-def validate_repeat_selection(selection, manifest, requested_models):
+def validate_repeat_selection(selection, manifest, requested_models, *, max_output_tokens=None):
     """Check saved provenance and that the evidence supports the chosen count."""
     if (
         not isinstance(selection, dict)
@@ -335,6 +341,9 @@ def validate_repeat_selection(selection, manifest, requested_models):
         or not selection["development_run_id"].strip()
     ):
         raise ValueError("Repeat selection does not match the frozen Avalon replay protocol")
+    validate_max_output_tokens(selection)
+    if selection.get("max_output_tokens") != max_output_tokens:
+        raise ValueError("Repeat selection and experiment must use the same max_output_tokens")
     eligible = selection.get("eligible_development_predictions")
     missing = selection.get("missing_development_predictions")
     scores = selection.get("game_weighted_scores")

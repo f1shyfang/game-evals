@@ -5,6 +5,7 @@ from itertools import combinations
 
 from ..replay.reader import CLUE_CONDITIONS, CLUE_OMITTED, CLUE_PRESENT
 from .metrics import average, brier, calibration_bins, clustered, index_rows, matched
+from .replay_budget import budget_coverage, cap_audit, cap_matches, frozen_schedule
 from .usage import usage_report
 
 BENCHMARK_MODELS = ("gpt-5-nano", "gpt-5.6-luna", "gpt-6-luna")
@@ -218,20 +219,55 @@ def _repeat_rankings(scores, groups, models, *, samples, seed):
     }
 
 
+def _budget_results(scheduled, groups, scores, models, conditions, *, samples, seed):
+    expected = defaultdict(set)
+    for model, condition, *case in scheduled:
+        expected[model, condition].add(tuple(case))
+    coverage = {model: {} for model in models}
+    matched_cases = {}
+    for condition in conditions:
+        by_model = {model: scores.get((model, condition), {}) for model in models}
+        common = set.intersection(*(set(values) for values in by_model.values())) if models else set()
+        eligible = set().union(*(expected[model, condition] for model in models))
+        estimates = {}
+        for model, values in by_model.items():
+            coverage[model][condition] = budget_coverage(
+                expected[model, condition], groups[model, condition], values,
+            )
+            paired = _case_scores({key: values[key] for key in sorted(common)})
+            estimates[model] = clustered(
+                ((key[0], value) for key, value in paired.items()), samples=samples, seed=seed,
+            )
+        matched_cases[condition] = {
+            "scheduled_predictions": len(eligible),
+            "matched_predictions": len(common),
+            "unmatched_predictions": len(eligible - common),
+            "matched_cases": len({key[:3] for key in common}),
+            "matched_games": len({key[0] for key in common}),
+            "brier_by_model": estimates,
+        }
+    return coverage, matched_cases
+
+
 def replay_report(records, *, models=BENCHMARK_MODELS, split="held_out",
-                  samples=2000, seed=0):
+                  samples=2000, seed=0, snapshot=None):
     """Build Avalon probability tables and paired 95% whole-game intervals."""
     models = tuple(models)
     if len(set(models)) != len(models):
         raise ValueError("model IDs must be unique")
-    selected = [row for row in records if row["split"] == split and row["model"] in models]
+    selected = [row for row in records
+                if row["split"] == split and (snapshot is not None or row["model"] in models)]
     schedule_identity = index_rows(
         selected, lambda row: (row["model"], row["condition"], row["game_id"],
                                row["seat"], row["checkpoint_id"], row["repeat"]),
     )
+    cap = snapshot.get("max_output_tokens") if snapshot is not None else None
+    scheduled = frozen_schedule(snapshot, models) if cap is not None else None
     truth_by_case = {}
     groups = defaultdict(dict)
     for (model, condition, *key), row in schedule_identity.items():
+        if model not in models or (scheduled is not None and (model, condition, *key) not in scheduled):
+            continue
         truth = row["truth"]
         if len(truth) != 5 or any(y not in (0, 1) for y in truth.values()) or sum(truth.values()) != 2:
             raise ValueError("an Avalon replay key must identify two spies among five targets")
@@ -239,12 +275,18 @@ def replay_report(records, *, models=BENCHMARK_MODELS, split="held_out",
             raise ValueError("matched replay records disagree on ground truth")
         truth_by_case[tuple(key[:3])] = truth
         groups[model, condition][tuple(key)] = row
-    scores = {
-        key: {case: score for case, row in rows.items()
-              if (score := _score_forecast(row.get("probabilities"), row["truth"])) is not None}
-        for key, rows in groups.items()
-    }
-    has_clue_pairs = any(condition in CLUE_CONDITIONS for _, condition in groups)
+    scores = defaultdict(dict)
+    for group, rows in groups.items():
+        for case, row in rows.items():
+            if cap is not None and not (
+                row["request_status"] == "completed" and row["attempts"] and cap_matches(row)
+            ):
+                continue
+            score = _score_forecast(row.get("probabilities"), row["truth"])
+            if score is not None:
+                scores[group][case] = score
+    has_clue_pairs = (bool(snapshot.get("clue_pairs")) if scheduled is not None
+                      else any(condition in CLUE_CONDITIONS for _, condition in groups))
     by_model = {}
     for model in models:
         by_model[model] = {
@@ -261,7 +303,7 @@ def replay_report(records, *, models=BENCHMARK_MODELS, split="held_out",
         )
         if has_clue_pairs:
             by_model[model].update(_clue_report(model, groups, scores, samples=samples, seed=seed))
-    return {
+    report = {
         "split": split, "unit": "mean binary Brier", "direction": "lower",
         "dialogue_gain_definition": "actions-only Brier minus with-dialogue Brier",
         **({"earlier_evidence_gain_definition": CLUE_GAIN_DEFINITION} if has_clue_pairs else {}),
@@ -283,3 +325,31 @@ def replay_report(records, *, models=BENCHMARK_MODELS, split="held_out",
             for left, right in combinations(models, 2)
         ],
     }
+    if snapshot is not None:
+        budget = {
+            "condition": "legacy_uncapped" if cap is None else "per_attempt_output_token_cap",
+            "max_output_tokens": cap,
+            "cap_definition": "Output-token ceiling on each provider request, including each retry.",
+            "usage_definition": (
+                "Recorded tokens and cost summed across all saved attempts, including retries and "
+                "failures. Totals may be partial."
+            ),
+            "cap_verification": cap_audit(
+                schedule_identity, expected_requests=snapshot.get("request_count", len(schedule_identity)),
+            ),
+            "usage": _forecast_usage(schedule_identity.values(), sum(map(len, scores.values()))),
+        }
+        if scheduled is not None:
+            conditions = (PUBLIC_ACTIONS, WITH_DIALOGUE, *(CLUE_CONDITIONS if has_clue_pairs else ()))
+            coverage, matching = _budget_results(
+                scheduled, groups, scores, models, conditions, samples=samples, seed=seed,
+            )
+            budget["matched_cases_definition"] = (
+                "Within each evidence condition, models share the same scored game, seat, checkpoint, "
+                "and repeat. Brier scores average shared repeats within each case."
+            )
+            budget["coverage_by_model"] = coverage
+            budget["matched_cases"] = matching
+            budget["unexpected_saved_predictions"] = len(schedule_identity.keys() - scheduled)
+        report["budget"] = budget
+    return report

@@ -10,8 +10,15 @@ from ...scoring.metrics import rate
 from ...scoring.pilot import CAPABILITIES, pilot_report
 from ...scoring.tournament import avalon_tournament_report
 from .engine import SPY_ROLES
-from .outcomes import focal_spy_suspicion, pilot_outcomes, proposal_metrics, tournament_proposal_metrics
+from .outcomes import (
+    focal_spy_suspicion,
+    pilot_outcomes,
+    proposal_metrics,
+    tournament_field_scores,
+    tournament_proposal_metrics,
+)
 from .probes import AFTER, BEFORE, BELIEFS, INTENTION, score_proposal
+from .schedule import MODELS
 
 
 def _proposals(game, state, log, requests, probes):
@@ -103,6 +110,7 @@ def _tournament_capability_profile(report):
                 "observer_faction": observer["faction"],
                 "observer_role": observer["role"],
                 "scheduled_games": observer["scheduled_games"],
+                "game_ids": observer["game_ids"],
                 "checkpoints": observer["checkpoints"],
                 "discussion_gain": observer["discussion_gain"],
             })
@@ -191,9 +199,37 @@ def score(db, run_id, snapshot, settings):
         report = avalon_tournament_report(
             games, requests=records, models=models, model_versions=model_versions, **options,
         )
+        fields = {"fixed_reference": snapshot.get("fixed_field", list(MODELS)),
+                  "current": snapshot.get("current_field", models)}
+        report["fields"] = {
+            name: {"members": members, "unscheduled_members": sorted(set(members) - set(models))}
+            for name, members in fields.items()
+        }
+        report["field_bootstrap"] = {
+            "unit": "deal", "strata": "same set of scored matchups",
+            "minimum_stratum_deals_per_matchup": 2,
+        }
+        report["field_scores"] = tournament_field_scores(games, fields, roster=set(models), **options)
+        report["bot_versions"] = []
+        report["deal_schedule"] = [{"repeat": 1, **entry} for entry in snapshot["schedule"]]
+        report["experiment_settings"] = {key: snapshot.get(key) for key in (
+            "experiment", "status", "prompt_version", "rules_version", "reasoning_effort",
+            "discussion_rounds", "word_limit", "checkpoints", "pre_discussion_tasks",
+            "post_discussion_tasks", "max_actions",
+        )}
+        versions_by_game = defaultdict(lambda: defaultdict(set))
+        for row in records:
+            for attempt in row["attempts"]:
+                if attempt["returned_model"]:
+                    versions_by_game[row["game_id"]][row["model"]].add(attempt["returned_model"])
+        for game in games:
+            game["model_versions"] = {
+                model: sorted(versions_by_game[game["game_id"]][model])
+                for model in dict.fromkeys(game["lineup"])
+            }
         report["matchup_proposal_metrics"] = tournament_proposal_metrics(games, proposals, **options)
         report["measurements"]["capability_profile"] = _tournament_capability_profile(report)
-        scorer_version = "avalon-live-scorer-v5"
+        scorer_version = "avalon-live-scorer-v6"
     else:
         winners = {game["game_id"]: game["winner"] for game in games}
         suspicion = focal_spy_suspicion(games, proposals, **options)

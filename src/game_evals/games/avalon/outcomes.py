@@ -7,7 +7,7 @@ from random import Random
 from statistics import mean
 from typing import Any
 
-from ...scoring.metrics import calibration_bins, percentile
+from ...scoring.metrics import calibration_bins, clustered, percentile
 from .probes import AFTER, BEFORE
 
 
@@ -253,6 +253,10 @@ def tournament_outcomes(schedule, winners, *, samples: int = 2000, seed: int = 0
             )
             groups[key].append({
                 "deal_id": game["deal_id"],
+                "game_ids": [entry["game_id"] for entry in games],
+                "complete_game_ids": [entry["game_id"] for entry, value in zip(games, values)
+                                      if value is not None],
+                "reference_game_ids": [first["game_id"], last["game_id"]] if matched else [],
                 "wins": values,
                 "matched_win": mean(values) if matched else None,
                 "first_reference": first_win if matched else None,
@@ -275,11 +279,17 @@ def tournament_outcomes(schedule, winners, *, samples: int = 2000, seed: int = 0
             "composition": composition,
             "eligible_games": len(raw),
             "incomplete_games": sum(row["win"] is None for row in raw),
+            "game_ids": [game_id for row in group for game_id in row["game_ids"]],
+            "complete_game_ids": [game_id for row in group for game_id in row["complete_game_ids"]],
             "win_rate": _measure(raw, lambda row: row["win"], samples, seed),
         }
         if "A" in composition and "B" in composition:
             report["eligible_matched_sets"] = len(group)
             report["incomplete_matched_sets"] = sum(row["difference_pp"] is None for row in group)
+            report["complete_matched_sets"] = [
+                {field: row[field] for field in ("deal_id", "game_ids", "reference_game_ids")}
+                for row in group if row["reference_game_ids"]
+            ]
             for field in (
                 "matched_win", "first_reference", "last_reference",
                 "weighted_reference", "difference_pp",
@@ -288,6 +298,123 @@ def tournament_outcomes(schedule, winners, *, samples: int = 2000, seed: int = 0
         reports.append(report)
     return reports
 
+
+
+def _field_interval(matchup_outcomes, samples, seed):
+    """Resample whole deals within strata with the same scored matchup coverage."""
+    by_deal = defaultdict(dict)
+    for matchup, outcomes in enumerate(matchup_outcomes):
+        for deal, values in outcomes.items():
+            if values:
+                by_deal[deal][matchup] = (sum(values), len(values))
+    strata = defaultdict(list)
+    for deal in sorted(by_deal):
+        outcomes = by_deal[deal]
+        strata[tuple(outcomes)].append(outcomes)
+    variable_matchups = {matchup for support, deals in strata.items() if len(deals) > 1
+                         for matchup in support}
+    if not matchup_outcomes or len(variable_matchups) != len(matchup_outcomes):
+        return None
+
+    rng = Random(seed)
+    draws = []
+    for _ in range(samples):
+        totals = [0.0] * len(matchup_outcomes)
+        counts = [0] * len(matchup_outcomes)
+        for deals in strata.values():
+            for deal in rng.choices(deals, k=len(deals)):
+                for matchup, (total, count) in deal.items():
+                    totals[matchup] += total
+                    counts[matchup] += count
+        draws.append(mean(total / count for total, count in zip(totals, counts, strict=True)))
+    return [percentile(draws, quantile) for quantile in (0.025, 0.975)]
+
+
+def _field_matchups(games, faction, samples, seed, *, complete_field=True):
+    matchups = []
+    matchup_outcomes = []
+    scores_by_deal = []
+    for (partners, opposition), entries in sorted(games.items()):
+        completed = defaultdict(list)
+        scheduled = defaultdict(int)
+        complete_game_ids = []
+        for game in entries:
+            deal = game["deal_id"]
+            scheduled[deal] += 1
+            if game["winner"] is not None:
+                completed[deal].append(float(game["winner"] == faction))
+                complete_game_ids.append(game["game_id"])
+        scores_by_deal.append({deal: mean(completed[deal]) for deal, count in scheduled.items()
+                               if len(completed[deal]) == count})
+        matchup_outcomes.append(completed)
+        matchups.append({
+            "partners": [dict(role=role, model=model) for role, model in partners],
+            "opposition": [dict(role=role, model=model) for role, model in opposition],
+            "game_ids": [game["game_id"] for game in entries],
+            "complete_game_ids": complete_game_ids,
+            "scheduled_games": len(entries),
+            "completed_games": len(complete_game_ids),
+            "win_rate": _metric(completed, samples, seed),
+        })
+    common = set()
+    if complete_field and scores_by_deal:
+        common = set.intersection(*(set(scores) for scores in scores_by_deal))
+    means = [row["win_rate"]["mean"] for row in matchups]
+    return {
+        "matchups": matchups,
+        "eligible_matchups": len(matchups),
+        "matchups_missing_completed_games": sum(score is None for score in means),
+        "equal_matchup_score": mean(means) if complete_field and means and None not in means else None,
+        "equal_matchup_ci95": _field_interval(matchup_outcomes, samples, seed) if complete_field else None,
+        "complete_deal_ids": sorted(common),
+        "complete_deal_estimate": clustered(
+            ((deal, mean(scores[deal] for scores in scores_by_deal)) for deal in sorted(common)),
+            samples=samples, seed=seed,
+        ),
+    }
+
+
+def tournament_field_scores(schedule, fields, *, roster, samples, seed):
+    """Report equally weighted role-specific lineups and separate all-model controls."""
+    groups = defaultdict(lambda: defaultdict(lambda: defaultdict(list)))
+    field_sets = {field: set(members) for field, members in fields.items()}
+    available = {field for field, members in field_sets.items() if members <= roster}
+    for game in schedule:
+        faction = game["faction"]
+        seats = game["compared_seats"]
+        lineup = list(zip(game["roles"], game["lineup"], strict=True))
+        opposition = tuple(sorted(lineup[seat] for seat in range(len(lineup)) if seat not in seats))
+        seen = set()
+        for seat in seats:
+            role, model = lineup[seat]
+            partners = tuple(sorted(lineup[other] for other in seats if other != seat))
+            matchup = partners, opposition
+            if (role, model, matchup) in seen:
+                continue
+            seen.add((role, model, matchup))
+            group = groups[model, faction, role]
+            members = {name for _, name in (*partners, *opposition)}
+            if members == {model}:
+                group["self_play"][matchup].append(game)
+                continue
+            for field in game.get("scheduled_fields", fields):
+                if members <= field_sets[field]:
+                    group[field][matchup].append(game)
+
+    return [
+        {
+            "model": model, "faction": faction, "role": role,
+            "fields": {
+                field: {
+                    "candidate_in_field": model in members,
+                    **_field_matchups(group[field], faction, samples, seed, complete_field=field in available),
+                }
+                for field, members in fields.items()
+            },
+            "self_play": _field_matchups(group["self_play"], faction, samples, seed)["matchups"],
+        }
+        for (model, faction, role), group in sorted(groups.items())
+    ]
 
 
 def tournament_proposal_metrics(schedule, rows, *, samples: int = 2000, seed: int = 0):
@@ -318,16 +445,17 @@ def tournament_proposal_metrics(schedule, rows, *, samples: int = 2000, seed: in
                 eligible = [
                     row for row in group if stage in row.get("eligible_beliefs", (BEFORE, AFTER))
                 ]
+                scored_game_ids = sorted({
+                    row["game_id"] for row in eligible if row["beliefs"][stage]["scored"]
+                })
                 checkpoint.update(
                     eligible_games=len({row["game_id"] for row in eligible}),
-                    scored_games=len({
-                        row["game_id"] for row in eligible if row["beliefs"][stage]["scored"]
-                    }),
+                    scored_games=len(scored_game_ids), scored_game_ids=scored_game_ids,
                     status="measured" if checkpoint["brier"]["n"] else "unmeasured",
                 )
             observer_metrics.append({
                 "model": model, "role": role, "faction": "loyal", "focal": False,
-                "scheduled_games": len(game_ids), **measures,
+                "scheduled_games": len(game_ids), "game_ids": sorted(game_ids), **measures,
             })
         reports.append({
             "compared_faction": faction,

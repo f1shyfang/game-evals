@@ -6,8 +6,9 @@ import sqlite3
 from pathlib import Path
 
 from ..runner import get_snapshot
-from ..store import decoded, open_store
-from .schedule import choose_held_out_repeats
+from ..replay_runner import replay_report
+from ..store import open_store
+from .schedule import validate_development_snapshot
 
 
 def main():
@@ -21,21 +22,13 @@ def main():
             raise ValueError(f"Run database does not exist at {args.db}")
         with open_store(args.db) as db:
             snapshot = get_snapshot(db, args.development_run)
-            rows = [
-                decoded(row, "view", "scoring_key", "response")
-                for row in db.execute(
-                    "SELECT * FROM requests WHERE run_id = ? ORDER BY id", (args.development_run,)
-                )
-            ]
-        if any(row["status"] not in ("completed", "missing") for row in rows):
-            raise ValueError("Finish the development run before selecting held-out repeats")
-        responses = {
-            (row["game"], row["seat"], row["checkpoint"], row["model"], row["repeat"]): row["response"]
-            for row in rows if row["condition"] == "with_dialogue"
-        }
-        selection = choose_held_out_repeats(
-            snapshot, rows, responses, development_run_id=args.development_run,
-        )
+            validate_development_snapshot(snapshot)
+            _, report = replay_report(
+                db, args.development_run, snapshot, {"bootstrap_samples": 1, "bootstrap_seed": 0},
+            )
+            selection = report.get("held_out_repeat_selection")
+            if selection is None:
+                raise ValueError("A finished development run with verified settings is required")
         with args.output.open("x") as output:
             json.dump(selection, output, indent=2)
             output.write("\n")

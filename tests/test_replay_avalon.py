@@ -147,6 +147,18 @@ class AvalonReplayTests(unittest.TestCase):
         self.assertEqual(selection["repeats"], 1)
 
         config = tomllib.loads(HELD_OUT.read_text())
+        capped_selection = choose_held_out_repeats(
+            {**snapshot, "max_output_tokens": 2048}, rows, responses, development_run_id="capped",
+        )
+        self.assertEqual(capped_selection["max_output_tokens"], 2048)
+        capped_config = {**config, "max_output_tokens": 2048}
+        for experiment, decision in ((config, capped_selection), (capped_config, selection)):
+            with self.assertRaisesRegex(ValueError, "same max_output_tokens"):
+                resolve_schedule({**experiment, "repeat_selection": decision}, EXPERIMENTS)
+        capped_snapshot, _, _ = resolve_schedule(
+            {**capped_config, "repeat_selection": capped_selection}, EXPERIMENTS,
+        )
+        self.assertEqual(capped_snapshot["max_output_tokens"], 2048)
         with self.assertRaisesRegex(ValueError, "saved development repeat selection"):
             with tempfile.TemporaryDirectory() as directory:
                 missing_path = str(Path(directory) / "missing.json")

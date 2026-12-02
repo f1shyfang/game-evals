@@ -94,7 +94,7 @@ def test_offline_clue_run_persists_provenance_and_scores(tmp_path):
         assert result["status"] == "completed"
         assert result["processed"] == 1350
         saved = score_run(db, run_id, settings)
-        assert saved["scorer_version"] == "avalon-replay-scorer-v6"
+        assert saved["scorer_version"] == "avalon-replay-scorer-v8"
         report = saved["report"]
         profile = build_profile(db, [saved["report_id"]])
         snapshot = json.loads(db.execute("SELECT snapshot FROM runs WHERE id=?", (run_id,)).fetchone()[0])

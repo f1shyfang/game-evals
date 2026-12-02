@@ -6,7 +6,7 @@ from ...experiment import positive_int
 from ...live_games import Probe, legal_fallback
 from . import engine
 from .probes import AFTER, BEFORE, BELIEFS, INTENTION, _probabilities, probe_requests
-from .schedule import pilot_schedule, tournament_schedule
+from .schedule import pilot_schedule, tournament_fields, tournament_schedule
 
 PROMPT_VERSION = "avalon-seat-and-probes-v1"
 
@@ -66,15 +66,18 @@ class Avalon:
             raise ValueError("Avalon deal_seeds must be a nonempty list of integers")
         if len(set(seeds)) != len(seeds):
             raise ValueError("Avalon deal seeds must be distinct")
-        if format_name == "pilot":
-            roles, make_schedule = engine.ROLES[6], pilot_schedule
-        else:
-            roles, make_schedule = engine.ROLES[5], tournament_schedule
+        roles = engine.ROLES[6 if format_name == "pilot" else 5]
         deals = list(_native_deals(seeds, roles))
+        if format_name == "pilot":
+            schedule = pilot_schedule(deals, config["models"])
+        else:
+            fields = tournament_fields(config)
+            config.update(fields)
+            schedule = tournament_schedule(deals, config["models"], **fields)
         seed_by_deal = {deal["deal_id"]: seed for deal, seed in zip(deals, seeds, strict=True)}
         return [
             {**entry, "seed": seed_by_deal[entry["deal_id"]], "word_limit": word_limit}
-            for entry in make_schedule(deals, config["models"])
+            for entry in schedule
         ]
 
     def new_game(self, entry):

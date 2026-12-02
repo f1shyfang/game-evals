@@ -7,11 +7,12 @@ from tempfile import NamedTemporaryFile
 
 from .replay.reader import CONDITIONS
 from .replay.schedule import validate_development_snapshot, validate_repeat_selection
-from .replay_runner import SCORER_VERSION
+from .replay_runner import BUDGET_SCORER_VERSION, SCORER_VERSION
 from .store import encode
 
 REPEAT_SELECTION_SCORER_VERSIONS = {
-    "avalon-replay-scorer-v1", "avalon-replay-scorer-v3", SCORER_VERSION,
+    "avalon-replay-scorer-v1", "avalon-replay-scorer-v3", "avalon-replay-scorer-v5",
+    SCORER_VERSION, BUDGET_SCORER_VERSION,
 }
 
 
@@ -39,7 +40,10 @@ def export_repeat_selection(db, report_id, path):
     ):
         raise ValueError(f"Report {report_id} has no eligible saved development repeat selection")
     validate_development_snapshot(snapshot)
-    repeats = validate_repeat_selection(selection, snapshot["dataset"], snapshot["requested_models"])
+    repeats = validate_repeat_selection(
+        selection, snapshot["dataset"], snapshot["requested_models"],
+        max_output_tokens=snapshot.get("max_output_tokens"),
+    )
     if (
         selection["development_run_id"] != row["run_id"]
         or selection["eligible_development_predictions"] * len(CONDITIONS) != snapshot["request_count"]

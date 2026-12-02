@@ -32,15 +32,18 @@ class OfflineAdapter:
         )
 
 
-def model_request(model, task, *, reasoning_effort, provider):
+def model_request(model, task, *, reasoning_effort, provider, max_output_tokens=None):
     if provider != "offline":
         task = {key: value for key, value in task.items() if key != "offline_example"}
-    return {
+    request = {
         "model": model,
         "reasoning": {"effort": reasoning_effort},
         "input": [{"role": "user", "content": json.dumps(task, ensure_ascii=False)}],
         "store": False,
     }
+    if max_output_tokens is not None:
+        request["max_output_tokens"] = max_output_tokens
+    return request
 
 
 def corrective_request(original, feedback):
