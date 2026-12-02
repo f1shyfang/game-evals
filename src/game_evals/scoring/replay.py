@@ -3,12 +3,14 @@
 from collections import defaultdict
 from itertools import combinations
 
+from ..replay.reader import CLUE_CONDITIONS, CLUE_OMITTED, CLUE_PRESENT
 from .metrics import average, brier, clustered, index_rows, matched
 from .usage import usage_report
 
 BENCHMARK_MODELS = ("gpt-5-nano", "gpt-5.6-luna", "gpt-6-luna")
 PUBLIC_ACTIONS = "actions_only"
 WITH_DIALOGUE = "with_dialogue"
+CLUE_GAIN_DEFINITION = "clue omitted Brier minus clue present Brier"
 
 
 def _score_forecast(probabilities, truth):
@@ -119,6 +121,46 @@ def _paired_repeats(left, right, *, samples, seed, scheduled=None):
     }
 
 
+def _clue_report(model, groups, scores, *, samples, seed):
+    conditions = {}
+    for condition in CLUE_CONDITIONS:
+        rows = groups[model, condition]
+        scored = scores.get((model, condition), {})
+        conditions[condition] = {
+            **_condition_report(rows, scored, samples=samples, seed=seed),
+            "scored_games": len({key[0] for key in scored}),
+            "scored_cases": len(_case_scores(scored)),
+        }
+
+    scheduled = [groups[model, condition] for condition in CLUE_CONDITIONS]
+    eligible = scheduled[0].keys() | scheduled[1].keys()
+    omitted = scores.get((model, CLUE_OMITTED), {})
+    present = scores.get((model, CLUE_PRESENT), {})
+    paired = omitted.keys() & present.keys()
+    gain = _paired_repeats(
+        omitted, present, samples=samples, seed=seed, scheduled=map(len, scheduled),
+    )
+    conditions["earlier_evidence_gain"] = {
+        **gain,
+        "direction": "higher",
+        "left": CLUE_OMITTED,
+        "right": CLUE_PRESENT,
+        "eligible_predictions": len(eligible),
+        "eligible_cases": len({key[:3] for key in eligible}),
+        "eligible_games": len({key[0] for key in eligible}),
+        "unpaired_predictions": len(eligible - paired),
+        "paired_brier": {
+            condition: clustered(
+                ((key[0], score) for key, score in _case_scores(
+                    {key: scored[key] for key in paired}
+                ).items()), samples=samples, seed=seed,
+            )["estimate"]
+            for condition, scored in ((CLUE_OMITTED, omitted), (CLUE_PRESENT, present))
+        },
+    }
+    return conditions
+
+
 def _repeat_rankings(scores, groups, models, *, samples, seed):
     by_model = {model: scores.get((model, WITH_DIALOGUE), {}) for model in models}
     common = set.intersection(*(set(values) for values in by_model.values())) if models else set()
@@ -180,6 +222,7 @@ def replay_report(records, *, models=BENCHMARK_MODELS, split="held_out",
               if (score := _score_forecast(row.get("probabilities"), row["truth"])) is not None}
         for key, rows in groups.items()
     }
+    has_clue_pairs = any(condition in CLUE_CONDITIONS for _, condition in groups)
     by_model = {}
     for model in models:
         by_model[model] = {
@@ -194,14 +237,12 @@ def replay_report(records, *, models=BENCHMARK_MODELS, split="held_out",
             samples=samples, seed=seed,
             scheduled=(len(groups[model, PUBLIC_ACTIONS]), len(groups[model, WITH_DIALOGUE])),
         )
-        if (model, "clue_present") in scores or (model, "clue_omitted") in scores:
-            by_model[model]["earlier_evidence_gain"] = _paired_repeats(
-                scores.get((model, "clue_omitted"), {}),
-                scores.get((model, "clue_present"), {}), samples=samples, seed=seed,
-            )
+        if has_clue_pairs:
+            by_model[model].update(_clue_report(model, groups, scores, samples=samples, seed=seed))
     return {
         "split": split, "unit": "mean binary Brier", "direction": "lower",
         "dialogue_gain_definition": "actions-only Brier minus with-dialogue Brier",
+        **({"earlier_evidence_gain_definition": CLUE_GAIN_DEFINITION} if has_clue_pairs else {}),
         "bootstrap": {"unit": "game", "samples": samples, "seed": seed},
         "models": by_model,
         "development_repeat_rankings": _repeat_rankings(

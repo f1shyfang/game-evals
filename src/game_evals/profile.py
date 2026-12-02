@@ -1,6 +1,7 @@
 """Build a cross-game capability profile from selected saved scoring reports."""
 
 from .replay.forecast import TASK as REPLAY_TASK
+from .replay.reader import CLUE_CONDITIONS
 from .scoring.pilot import CAPABILITIES
 from .scoring.replay import PUBLIC_ACTIONS, WITH_DIALOGUE
 from .store import decoded
@@ -11,7 +12,7 @@ SOURCE_SETTINGS = (
     "prompt_version", "prompt_sha256", "dataset_revision", "manifest_sha256",
     "repeats", "deal_seeds", "set_count", "seed", "checkpoints", "checkpoint_rule",
     "word_limit", "discussion_rounds", "runoff_defense_rounds", "bot_version", "pricing",
-    "validation_retries", "service", "max_actions", "fixture", "repeat_decision",
+    "validation_retries", "service", "max_actions", "fixture", "repeat_decision", "clue_pairs",
 )
 
 
@@ -72,7 +73,7 @@ def _replay_evidence(source, report, requested):
                 "metric": REPLAY_TASK, "role": "servant", "condition": condition,
                 "unit": report["unit"], "direction": report["direction"], **results[condition],
             }
-            for condition in (PUBLIC_ACTIONS, WITH_DIALOGUE)
+            for condition in (PUBLIC_ACTIONS, WITH_DIALOGUE, *CLUE_CONDITIONS) if condition in results
         ]
         measures = [row for row in forecasts if row["scored_predictions"]]
         comparisons = [{
@@ -84,13 +85,19 @@ def _replay_evidence(source, report, requested):
             "metric": "with_dialogue_brier", "role": "servant", "unit": report["unit"],
             "direction": report["direction"], **row,
         } for row in _paired_for(report["with_dialogue_differences"], model))
+        capabilities = {}
+        if measures:
+            capabilities["deductive reasoning"] = {"status": "measured", "results": measures}
         if "earlier_evidence_gain" in results:
-            comparisons.append({
+            comparison = {
                 "metric": "earlier_evidence_gain", "role": "servant",
                 "unit": report["unit"], "direction": "higher",
                 "comparison": "clue omitted Brier minus clue present Brier",
                 **results["earlier_evidence_gain"],
-            })
+            }
+            comparisons.append(comparison)
+            if comparison["paired_predictions"]:
+                capabilities["context retention"] = {"status": "measured", "results": [comparison]}
         operating = {row["condition"]: row["usage"] for row in forecasts}
         yield model, {
             "requested_model": requested.get(model),
@@ -100,8 +107,7 @@ def _replay_evidence(source, report, requested):
             }),
             "outcomes": [], "forecasts": forecasts, "comparisons": comparisons,
             "operating": operating,
-            "capabilities": {"deductive reasoning": {"status": "measured", "results": measures}}
-            if measures else {},
+            "capabilities": capabilities,
         }
 
 
@@ -164,6 +170,8 @@ def _live_evidence(source, report, requested):
         operating_by_game=game["operating_by_game"],
         ordered_pairings=game.get("ordered_pairings", []),
     )
+    if "outcome_consistency" in game:
+        source["outcome_consistency"] = game["outcome_consistency"]
     outcome_metric = {
         "metric": "team_score" if pilot == "hanabi" else "faction_win_fraction",
         "unit": game["unit"], "direction": game["direction"],

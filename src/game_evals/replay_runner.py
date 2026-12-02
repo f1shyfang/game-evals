@@ -10,6 +10,7 @@ from .scoring.replay import replay_report as aggregate
 from .store import add_request, encode
 
 SCORER_VERSION = "avalon-replay-scorer-v1"
+CLUE_SCORER_VERSION = "avalon-replay-scorer-v2"
 
 
 def freeze_replay(snapshot, directory):
@@ -74,9 +75,14 @@ def replay_report(db, run_id, snapshot, settings):
     )
     report["requested_models"] = snapshot["requested_models"]
     report["provider"] = snapshot["provider"]
+    if snapshot.get("clue_pairs"):
+        report["clue_pairs"] = snapshot["clue_pairs"]
+        report["dataset_revision"] = snapshot["dataset_revision"]
+        report["manifest_sha256"] = snapshot["manifest_sha256"]
     if (
         snapshot["split"] == "development" and snapshot["provider"] == "openai"
-        and not snapshot.get("fixture") and len(rows) == snapshot["request_count"]
+        and not snapshot.get("fixture") and not snapshot.get("clue_pairs")
+        and len(rows) == snapshot["request_count"]
         and all(row["status"] in {"completed", "missing"} for row in rows)
     ):
         evidence = [
@@ -91,4 +97,4 @@ def replay_report(db, run_id, snapshot, settings):
         report["held_out_repeat_selection"] = choose_held_out_repeats(
             snapshot, evidence, responses, development_run_id=run_id,
         )
-    return SCORER_VERSION, report
+    return CLUE_SCORER_VERSION if snapshot.get("clue_pairs") else SCORER_VERSION, report

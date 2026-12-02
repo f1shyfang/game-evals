@@ -11,6 +11,7 @@ from .engine import MAX_HINTS, RULES_VERSION, SEATS, make_deal
 
 MODELS = ("gpt-5-nano", "gpt-5.6-luna", "gpt-6-luna")
 REASONING_EFFORT = "medium"
+FIRST_ENCOUNTER_FIELDS = ("development_field", "held_out_partners")
 
 
 def _schedule(
@@ -100,6 +101,35 @@ def tournament_fields(config):
     return fields
 
 
+def first_encounter_fields(config):
+    """Validate the preregistered partner split, including provider model IDs."""
+    if not any(name in config for name in FIRST_ENCOUNTER_FIELDS):
+        return {}
+    if config.get("format", "pilot") != "tournament":
+        raise ValueError("First-encounter fields require a Hanabi tournament")
+
+    roster = config.get("models", MODELS)
+    fields = {}
+    for name in FIRST_ENCOUNTER_FIELDS:
+        members = config.get(name)
+        if not isinstance(members, (list, tuple)) or not members or any(
+            not isinstance(model, str) or model not in roster or model == BOT_VERSION
+            for model in members
+        ) or len(members) != len(set(members)):
+            raise ValueError(f"{name} must be a nonempty list of distinct tournament models")
+        fields[name] = list(members)
+
+    held_out = set(fields["held_out_partners"])
+    if held_out.intersection(fields["development_field"]):
+        raise ValueError("development_field and held_out_partners must be disjoint")
+    requested = config.get("requested_models", {})
+    held_out_ids = {requested.get(model, model) for model in held_out}
+    candidate_ids = {requested.get(model, model) for model in roster if model not in held_out}
+    if len(held_out_ids) != len(held_out) or held_out_ids & candidate_ids:
+        raise ValueError("held_out_partners must have distinct requested model IDs outside the candidate roster")
+    return fields
+
+
 def resolve_schedule(snapshot: dict) -> list[dict]:
     """Validate the versioned Hanabi settings and materialize the frozen games."""
     if snapshot.get("rules_version") != RULES_VERSION:
@@ -110,6 +140,7 @@ def resolve_schedule(snapshot: dict) -> list[dict]:
     if settings.get("partner_action") != PARTNER_CHECKPOINT_RULE:
         raise ValueError(f"Hanabi requires partner_action checkpoint rule {PARTNER_CHECKPOINT_RULE}")
     format_name = snapshot.get("format")
+    first_encounter_fields(snapshot)
     if format_name == "pilot":
         schedule = pilot_schedule
     elif format_name == "tournament":

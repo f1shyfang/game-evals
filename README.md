@@ -36,6 +36,12 @@ The native six-seat Avalon pilot runs 108 matched games across six deals. The fi
 
 For an expanded Hanabi tournament, list every entrant under `models` in the tournament TOML. Set `fixed_field` and `current_field` to the model IDs whose partner scores should contribute to each headline. Both lists are frozen with the run. When all three original benchmark models are present they form the default fixed field. The current field defaults to the full roster. Each deal runs all ordered model pairings plus both seat directions with the reference bot. A four-model tournament therefore schedules 24 games per deal.
 
+For a first-encounter Hanabi tournament, declare both `development_field` and `held_out_partners` before running. The lists must be disjoint. The first-encounter report compares team scores with the held-out partners across both seat directions on matched deals.
+
+To measure live outcome consistency, set `repeats` in the experiment TOML. The scorer groups games that started from the same setup and reports how much their outcomes varied. Repeated live games can produce different speeches, moves, and histories.
+
+To test how much an earlier clue affects a later replay forecast, run and score `experiments/avalon_replay_clue_dev.toml`. It specifies three development cases, the public dialogue message to omit in each, and why the remaining conversation is coherent. The paired result subtracts the Brier score with the clue from the score without it. A positive value means the clue improved the forecast.
+
 ## Run paid experiments
 
 The optional `openai` install extra enables the Responses API adapter. Paid experiments require an OpenAI project credential with access to the configured models and a frozen pricing basis in TOML. Reports include requested and returned IDs, usage, and cost estimates for observed attempts.

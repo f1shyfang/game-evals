@@ -127,6 +127,7 @@ class Hanabi:
         format = config.get("format", "pilot")
         if format not in {"pilot", "tournament"}:
             raise ValueError("Hanabi format must be pilot or tournament")
+        config.update(hanabi_schedule.first_encounter_fields(config))
         if format == "tournament":
             config.update(hanabi_schedule.tournament_fields(config))
             make = hanabi_schedule.tournament_schedule

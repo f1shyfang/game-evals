@@ -1,5 +1,6 @@
-"""Matched pilot outcomes, private forecasts, and discussion measures."""
+"""Matched pilot outcomes, repeat consistency, private forecasts, and discussion measures."""
 
+import json
 from collections import defaultdict
 from collections.abc import Mapping
 from itertools import combinations
@@ -69,6 +70,73 @@ def outcome_summary(rows, *, samples, seed):
         ),
         "wall_seconds": {"count": len(wall_times), "median": percentile(wall_times, 0.5),
                          "p95": percentile(wall_times, 0.95)},
+    }
+
+
+def _repeat_setup(row):
+    match_id = row["match_id"]
+    if "repeat" in row:
+        suffix = f"/repeat-{row['repeat']}"
+        # Frozen schedules suffix match IDs. Older Werewolf results could append it twice.
+        while match_id.endswith(suffix):
+            match_id = match_id.removesuffix(suffix)
+    return {
+        "deal_id": row["deal_id"],
+        "match_id": match_id,
+        "lineup": row["lineup"],
+        **{field: row.get(field) for field in (
+            "candidate", "focal_seat", "focal_role", "faction", "roles", "speaking_order",
+        )},
+        "settings": {
+            field: row[field] for field in (
+                "seed", "deal", "starting_seat", "spy_seats", "word_limit", "hint_budget",
+                "rules_version", "settings_id", "prompt_version", "reasoning_effort",
+                "playability_every", "bot_version", "model_settings",
+            ) if row.get(field) is not None
+        },
+    }
+
+
+def _outcome_consistency(game, rows, *, samples, seed):
+    grouped = defaultdict(dict)
+    for row in rows:
+        setup = _repeat_setup(row)
+        key = json.dumps(setup, sort_keys=True)
+        repeat = row.get("repeat", 1)
+        if repeat in grouped[key]:
+            raise ValueError(f"duplicate outcome repeat {repeat!r} for setup {key}")
+        grouped[key][repeat] = {
+            "repeat": repeat, "game_id": row["game_id"], "status": row["status"],
+            "outcome": outcome(row),
+        }
+
+    setups = []
+    for key, entries in grouped.items():
+        repeats = [entries[repeat] for repeat in sorted(entries)]
+        scores = [row["outcome"] for row in repeats if row["outcome"] is not None]
+        setups.append({
+            **json.loads(key),
+            "scheduled_repeats": len(repeats),
+            "completed_repeats": len(scores),
+            "incomplete_repeats": len(repeats) - len(scores),
+            "within_setup_range": max(scores) - min(scores) if len(scores) >= 2 else None,
+            "repeats": repeats,
+        })
+
+    ranges = [
+        (setup["deal_id"], setup["within_setup_range"]) for setup in setups
+        if setup["within_setup_range"] is not None
+    ]
+    return {
+        "metric": "within_setup_outcome_range",
+        "unit": _outcome_kind(game)["unit"],
+        "direction": "lower variation",
+        "interpretation": "Live repeats of the same setup can generate different histories.",
+        "scheduled_setups": len(setups),
+        "repeated_setups": sum(setup["scheduled_repeats"] >= 2 for setup in setups),
+        "scored_setups": len(ranges),
+        "mean_within_setup_range": clustered(ranges, samples=samples, seed=seed, weight_cases=True),
+        "setups": setups,
     }
 
 
@@ -352,6 +420,7 @@ def pilot_report(games, *, requests=(), ballots=(), models=BENCHMARK_MODELS,
             "completed_games": sum(row["status"] == "complete" for row in game_rows),
             "incomplete_games": sum(row["status"] != "complete" for row in game_rows),
             "outcomes": outcomes,
+            "outcome_consistency": _outcome_consistency(game, game_rows, **settings),
             "cooperation_headline": list(_hanabi_cooperation(grouped, result["models"], **settings))
             if game == "hanabi" else [],
             "ordered_pairings": [

@@ -2,8 +2,8 @@
 
 import json
 
-from .games.hanabi.schedule import MODELS as HANABI_REFERENCE_MODELS
 from .games.hanabi.checkpoints import OWN_PLAYABILITY, forecast_truth
+from .games.hanabi.schedule import MODELS as HANABI_REFERENCE_MODELS, first_encounter_fields
 from .games.werewolf.report import pilot_report as werewolf_report, score_game as score_werewolf
 from .live_games import binding, rules_version
 from .live_runner import restore_game
@@ -127,6 +127,7 @@ def build_live_report(db, run_id, snapshot, settings):
             games, requests=records, candidates=snapshot["models"],
             fixed_field=snapshot.get("fixed_field", HANABI_REFERENCE_MODELS),
             current_field=snapshot.get("current_field"),
+            first_encounter=first_encounter_fields(snapshot),
             bot=snapshot.get("bot_version"), model_versions=versions, samples=samples, seed=seed,
         )
     else:
@@ -134,5 +135,7 @@ def build_live_report(db, run_id, snapshot, settings):
     report["timing"] = {"evaluator_execution": "serial", "games": timings}
     report["provider"] = snapshot["provider"]
     report["requested_models"] = snapshot["requested_models"]
-    version = 3 if snapshot["game"] == "hanabi" else 2
+    version = 2
+    if snapshot["game"] == "hanabi":
+        version = 4 if "first_encounter" in report else 3
     return f"{snapshot['game']}-live-scorer-v{version}", report

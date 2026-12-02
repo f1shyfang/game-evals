@@ -3,6 +3,8 @@
 from collections import defaultdict
 from itertools import combinations, product
 
+from ..games.hanabi.bot import BOT_VERSION
+from ..games.hanabi.schedule import first_encounter_fields
 from .metrics import average, clustered, index_rows, matched
 from .pilot import outcome, outcome_summary, pilot_report
 from .replay import BENCHMARK_MODELS
@@ -99,9 +101,82 @@ def _across_partners(partners, paired, *, samples, seed):
     }
 
 
+def _seat_difference(rows_by_pair, left, right, partner, left_scores, right_scores, **settings):
+    def scores(candidate, seat):
+        pair = (candidate, partner) if seat == 0 else (partner, candidate)
+        return _completed_scores(rows_by_pair[pair])
+
+    return {
+        "left": left, "right": right, "partner": partner, "comparison": "left minus right",
+        "by_seat": [
+            {"candidate_seat": seat, **matched(scores(left, seat), scores(right, seat), **settings)}
+            for seat in range(2)
+        ],
+        **matched(left_scores, right_scores, **settings),
+    }
+
+
+def _common_partner_scores(scores):
+    common = set.intersection(*(set(values) for values in scores.values()))
+    return {key: average(values[key] for values in scores.values()) for key in common}
+
+
+def _first_encounter_report(rows_by_pair, ordered, candidates, split, **settings):
+    partners = split["held_out_partners"]
+    by_pair = {tuple(row["lineup"]): row for row in ordered}
+    models, paired, field_scores = {}, {}, {}
+    for candidate in candidates:
+        matchups = []
+        paired[candidate] = {}
+        for partner in partners:
+            summary, scores = _seat_view(rows_by_pair, candidate, partner, **settings)
+            paired[candidate][partner] = scores
+            matchups.append({
+                "partner": partner,
+                "by_seat": [
+                    {"candidate_seat": seat, **by_pair[tuple(pair)]}
+                    for seat, pair in enumerate(summary["ordered_pairs"])
+                ],
+                "seat_balanced_outcome": summary["complete_deal_estimate"],
+                "unmatched_completed_games_by_seat": [
+                    completed - len(scores) for completed in summary["completed_games_by_direction"]
+                ],
+            })
+        common = _common_partner_scores(paired[candidate])
+        field_scores[candidate] = common
+        models[candidate] = {
+            "partner_scores": matchups,
+            "equal_partner_outcome": clustered(
+                ((key[0], value) for key, value in sorted(common.items())), **settings,
+            ),
+            "partners_missing_matched_cases": [
+                partner for partner in partners if not paired[candidate][partner]
+            ],
+            "excluded_matched_cases_by_partner": {
+                partner: len(paired[candidate][partner]) - len(common) for partner in partners
+            },
+        }
+    return {
+        **split,
+        "unit": "team points",
+        "direction": "higher",
+        "models": models,
+        "paired_differences": [
+            _seat_difference(rows_by_pair, left, right, partner,
+                             paired[left][partner], paired[right][partner], **settings)
+            for left, right in combinations(candidates, 2) for partner in partners
+        ],
+        "field_differences": [
+            {"left": left, "right": right, "comparison": "left minus right",
+             **matched(field_scores[left], field_scores[right], **settings)}
+            for left, right in combinations(candidates, 2)
+        ],
+    }
+
+
 def hanabi_tournament_report(games, *, requests=(), candidates=BENCHMARK_MODELS,
                              fixed_field=BENCHMARK_MODELS, current_field=None, bot=None,
-                             model_versions=None, samples=2000, seed=0):
+                             first_encounter=None, model_versions=None, samples=2000, seed=0):
     """Report ordered seats, equal-weight cross-play, and paired bench comparisons."""
     games = list(games)
     requests = list(requests)
@@ -118,6 +193,11 @@ def hanabi_tournament_report(games, *, requests=(), candidates=BENCHMARK_MODELS,
     bot_versions = sorted({row["bot_version"] for row in games if row.get("bot_version")})
     if bot is None and len(bot_versions) == 1:
         bot = bot_versions[0]
+    bot_ids = {bot, BOT_VERSION, *bot_versions}
+    non_bot_models = tuple(model for model in candidates if model not in bot_ids)
+    split = first_encounter_fields({
+        **(first_encounter or {}), "format": "tournament", "models": non_bot_models,
+    })
     tracked = tuple(dict.fromkeys((*candidates, *fixed_field, *current_field)))
     expected_pairs = set(product(tracked, repeat=2))
     if bot:
@@ -149,23 +229,13 @@ def hanabi_tournament_report(games, *, requests=(), candidates=BENCHMARK_MODELS,
         }
         for name, members in fields.items()
     }
-    comparisons = []
-    for left, right in combinations(candidates, 2):
-        for partner in dict.fromkeys([*fixed_field, *current_field, *((bot,) if bot else ())]):
-            direction_differences = []
-            for seat in range(2):
-                def scores(model):
-                    lineup = (model, partner) if seat == 0 else (partner, model)
-                    return _completed_scores(rows_by_pair[lineup])
-                direction_differences.append(
-                    {"candidate_seat": seat, **matched(scores(left), scores(right), **settings)}
-                )
-            comparisons.append({
-                "left": left, "right": right, "partner": partner, "comparison": "left minus right",
-                "by_seat": direction_differences,
-                **matched(paired[left][partner], paired[right][partner], **settings),
-            })
-    return {
+    comparisons = [
+        _seat_difference(rows_by_pair, left, right, partner,
+                         paired[left][partner], paired[right][partner], **settings)
+        for left, right in combinations(candidates, 2)
+        for partner in dict.fromkeys([*fixed_field, *current_field, *((bot,) if bot else ())])
+    ]
+    report = {
         "game": "hanabi", "unit": "team points", "direction": "higher",
         "bootstrap": {"unit": "deal", **settings},
         "fields": field_reports,
@@ -194,13 +264,18 @@ def hanabi_tournament_report(games, *, requests=(), candidates=BENCHMARK_MODELS,
         ],
         "measurements": pilot_report(games, requests=requests, models=candidates, **settings),
     }
+    if split:
+        entrants = tuple(model for model in non_bot_models if model not in split["held_out_partners"])
+        report["first_encounter"] = _first_encounter_report(rows_by_pair, ordered, entrants, split, **settings)
+    return report
 
 
 def _partner_difference(left, right, partners, *, samples, seed):
-    def on_common_deals(scores):
-        common = set.intersection(*(set(scores[partner]) for partner in partners))
-        return {key: average(scores[partner][key] for partner in partners) for key in common}
-    return matched(on_common_deals(left), on_common_deals(right), samples=samples, seed=seed)
+    return matched(
+        _common_partner_scores({partner: left[partner] for partner in partners}),
+        _common_partner_scores({partner: right[partner] for partner in partners}),
+        samples=samples, seed=seed,
+    )
 
 
 def field_report(games, *, fixed_field=BENCHMARK_MODELS, current_field=BENCHMARK_MODELS,

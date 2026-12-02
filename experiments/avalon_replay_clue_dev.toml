@@ -1,0 +1,46 @@
+schema_version = 1
+mode = "replay"
+experiment = "avalon_replay"
+provider = "offline"
+models = ["gpt-5-nano", "gpt-5.6-luna", "gpt-6-luna"]
+reasoning_effort = "medium"
+repeats = 3
+manifest = "../data/avalon/manifest.json"
+dataset_revision = "5d69036c22cf57be45877182f80b65b93e5d33f6"
+split = "development"
+prompt_version = "avalon-replay-v1"
+
+# Run with: game-evals --db runs.sqlite3 run experiments/avalon_replay_clue_dev.toml
+# Score with the returned run ID: game-evals --db runs.sqlite3 score RUN_ID
+# These cases add two calls per model and repeat to the ordinary development
+# schedule. The offline adapter returns the 40% prior for both arms, so a zero
+# gain verifies wiring. The development sample does not estimate model skill.
+# Use the ordinary development protocol to select held-out repeats.
+#
+# Each clue_position identifies one public dialogue message by its original
+# source position. The clue precedes an intervening ballot. The omitted arm
+# drops the message without renumbering events or changing proposals, ballots
+# or quest results. Each audit explains why the remaining prompt is coherent.
+# The report pairs valid repeats by game, servant and later ballot, then weights
+# games equally. Positive omitted-minus-present Brier favors clue presence.
+
+[[clue_pairs]]
+game = "1aKReQ"
+seat = "player-2"
+checkpoint = "vote-45"
+clue_position = 20
+audit = "Player-3 suggests trying seats that have yet to go. Message 21 can still be read as approval of the recorded proposal. The next ballot and quest are intact, and the vote-45 discussion draws on those results and the new proposal without requiring the suggestion."
+
+[[clue_pairs]]
+game = "DbDxbl"
+seat = "player-6"
+checkpoint = "vote-57"
+clue_position = 23
+audit = "Player-5 questions player-4's candor about the first failed party. Message 24 explains why player-5 joined the next team and can stand alone. The later debate over player-4's selections and defense of player-3 is grounded in the retained proposals, failures and other dialogue."
+
+[[clue_pairs]]
+game = "zbq2dp"
+seat = "player-3"
+checkpoint = "vote-52"
+clue_position = 18
+audit = "Player-4 says player-1 could have let the first quest succeed as a spy. The retained proposal and quest result explain the party strategy in messages 17 and 19. Later suspicion of player-1 refers directly to the retained second ballot."

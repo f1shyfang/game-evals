@@ -199,12 +199,14 @@ def score_game(
 
     role = state["roles"][entry["focal_seat"]]
     faction = "wolf" if role == "wolf" else "village"
+    match_id = entry["match_id"]
+    if "repeat" in entry:
+        suffix = f"/repeat-{entry['repeat']}"
+        if not match_id.endswith(suffix):
+            match_id += suffix
     return {
         "game_id": entry["game_id"],
-        "match_id": (
-            f"{entry['match_id']}/repeat-{entry['repeat']}"
-            if "repeat" in entry else entry["match_id"]
-        ),
+        "match_id": match_id,
         "deal_id": entry["deal_id"],
         "repeat": entry.get("repeat", 1),
         "candidate": entry["candidate"],
@@ -214,6 +216,7 @@ def score_game(
         "speaking_order": state["speaking_order"],
         "roles": state["roles"],
         "rules_version": state["rules_version"],
+        "reasoning_effort": entry.get("reasoning_effort"),
         "seed": state["seed"],
         "word_limit": state["word_limit"],
         "winner": state["winner"],
@@ -334,6 +337,7 @@ def pilot_report(games, *, operations=None, bootstrap_samples=1000, seed=0) -> d
             "game_id": game["game_id"],
             "deal_id": game["deal_id"],
             "match_id": game["match_id"],
+            "repeat": game.get("repeat", 1),
             "status": "complete" if game["winner"] is not None else "incomplete",
             "winner": game["winner"],
             "candidate": game["candidate"],
@@ -344,7 +348,9 @@ def pilot_report(games, *, operations=None, bootstrap_samples=1000, seed=0) -> d
             "speaking_order": [SEATS.index(seat) for seat in game["speaking_order"]],
             "faction": "wolf" if game["focal_role"] == "wolf" else "village",
             "rules_version": game["rules_version"],
-            "settings_id": (game["seed"], game["word_limit"]),
+            "reasoning_effort": game.get("reasoning_effort"),
+            "seed": game["seed"],
+            "word_limit": game["word_limit"],
             "wall_seconds": game.get("wall_seconds"),
         })
         forecasts.extend(_forecast_records(game))

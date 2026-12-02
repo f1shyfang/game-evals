@@ -17,9 +17,11 @@ from .forecast import (
     validate_forecast,
 )
 from .reader import (
+    CLUE_CONDITIONS,
     CONDITIONS,
     DATASET_REVISION,
     checkpoints,
+    clue_pair_views,
     load_game,
     load_manifest,
     seat_view,
@@ -43,6 +45,31 @@ def _prompt_fingerprint():
 
 def _manifest_fingerprint(manifest):
     return hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()
+
+
+def _resolve_clue_cases(config, games):
+    if "clue_pairs" not in config:
+        return {}
+    pairs = config["clue_pairs"]
+    if not isinstance(pairs, list) or not pairs:
+        raise ValueError("Replay clue_pairs must be a nonempty list of audited cases")
+    fields = {"game", "seat", "checkpoint", "clue_position", "audit"}
+    cases = {}
+    for pair in pairs:
+        if (
+            not isinstance(pair, dict) or pair.keys() != fields
+            or any(not isinstance(pair[field], str) or not pair[field].strip()
+                   for field in fields - {"clue_position"})
+            or type(pair["clue_position"]) is not int or pair["clue_position"] < 1
+        ):
+            raise ValueError(f"Replay clue_pairs require {', '.join(sorted(fields))}")
+        if pair["game"] not in games:
+            raise ValueError("Replay clue pair game must belong to the selected split")
+        identity = pair["game"], pair["seat"], pair["checkpoint"]
+        if identity in cases:
+            raise ValueError(f"Duplicate replay clue pair for {identity}")
+        cases[identity] = pair
+    return cases
 
 
 def resolve_experiment(config_path):
@@ -103,6 +130,7 @@ def resolve_schedule(config, directory):
 
     games = [fixture["game"]] if fixture else manifest[split]
     models = [fixture["model"]] if fixture else list(configured_models)
+    clue_cases = _resolve_clue_cases(config, games)
     snapshot = {
         **config,
         "dataset": manifest,
@@ -114,7 +142,7 @@ def resolve_schedule(config, directory):
         "active_models": models,
         "requested_models": requested_models,
         "checkpoint_rule": CHECKPOINT_RULE,
-        "conditions": list(CONDITIONS),
+        "conditions": list(CONDITIONS + CLUE_CONDITIONS if clue_cases else CONDITIONS),
         "prompt_version": PROMPT_VERSION,
         "prompt": INSTRUCTIONS,
         "prompt_sha256": _prompt_fingerprint(),
@@ -125,6 +153,7 @@ def resolve_schedule(config, directory):
     rows = []
     decisions_by_seat = []
     event_streams = {}
+    resolved_clues = {}
     for game in games:
         state = load_game(manifest_path, game, manifest=manifest)
         event_streams[game] = state["events"]
@@ -145,6 +174,14 @@ def resolve_schedule(config, directory):
                     for condition in CONDITIONS
                 }
                 key = scoring_key(state, views["actions_only"])
+                identity = game, seat, decision["checkpoint"]
+                if identity in clue_cases:
+                    pair = clue_cases[identity]
+                    pair_views, clue = clue_pair_views(views["with_dialogue"], pair["clue_position"])
+                    views.update(pair_views)
+                    resolved_clues[identity] = {
+                        **pair, **decision, "clue": clue, "game_sha256": manifest["sha256"][game],
+                    }
                 for model in models:
                     for repeat in range(1, repeats + 1):
                         for condition, view in views.items():
@@ -153,6 +190,10 @@ def resolve_schedule(config, directory):
                                 "task": TASK, "condition": condition, "model": model, "repeat": repeat,
                                 "view": view, "payload": forecast_task(view), "scoring_key": key,
                             })
+    if unresolved := clue_cases.keys() - resolved_clues.keys():
+        raise ValueError(f"Replay clue pairs require existing servant pre-ballot cases: {sorted(unresolved)}")
+    if resolved_clues:
+        snapshot["clue_pairs"] = [resolved_clues[identity] for identity in clue_cases]
     snapshot["schedule"] = decisions_by_seat
     snapshot["request_count"] = len(rows)
     return snapshot, rows, event_streams

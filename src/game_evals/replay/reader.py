@@ -11,6 +11,9 @@ SERVANT_ROLES = {"servant-1", "servant-2"}
 SPY_ROLES = {"morgana", "assassin"}
 ROLES = SERVANT_ROLES | SPY_ROLES | {"merlin", "percival"}
 CONDITIONS = ("actions_only", "with_dialogue")
+CLUE_OMITTED = "clue_omitted"
+CLUE_PRESENT = "clue_present"
+CLUE_CONDITIONS = (CLUE_OMITTED, CLUE_PRESENT)
 
 _PROPOSAL = re.compile(r"(player-[1-6]) proposed a party: (.+)")
 _QUEST = re.compile(r"quest (succeeded|failed)!")
@@ -201,3 +204,15 @@ def seat_view(state, seat, checkpoint=None, condition="with_dialogue"):
 def spy_seats(state):
     """Return the privileged truth for scoring, separately from all seat views."""
     return [seat for seat in SEATS if state["roles"][seat] in SPY_ROLES]
+
+
+def clue_pair_views(present, clue_position):
+    """Remove one public utterance while retaining every structured action."""
+    clue = next((
+        event for event in present["events"]
+        if event["position"] == clue_position and event["kind"] == "dialogue"
+    ), None)
+    if clue is None:
+        raise ValueError("Replay clue must identify public dialogue visible before the checkpoint")
+    omitted = {**present, "events": [event for event in present["events"] if event is not clue]}
+    return {CLUE_OMITTED: omitted, CLUE_PRESENT: present}, clue
