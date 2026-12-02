@@ -108,6 +108,9 @@ def test_profile_preserves_evidence_from_each_pilot(tmp_path):
     assert {row["partner"] for row in hanabi_evidence["outcomes"]} - {MODEL}
     assert all(row["unit"] == "team points" for row in hanabi_evidence["outcomes"])
     assert any(row["metric"] == "partner_action" for row in hanabi_evidence["forecasts"])
+    communication = [row for row in hanabi_evidence["comparisons"] if row["metric"] == "team_score_and_hints"]
+    assert communication and all(row["paired_cases"] == 2 for row in communication)
+    assert all(row["hints_direction"] == "descriptive" for row in communication)
     assert any(row["acting"]["requests"] > 0 for row in hanabi_evidence["operating"])
 
     wolf_evidence = profile["models"][MODEL]["werewolf"]["evidence"][0]

@@ -7,7 +7,7 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
-from .providers import adapter_for, corrective_request, prices_for, usage_cost
+from .providers import adapter_for, corrective_request, prices_for, token_cost, usage_cost
 from .store import decoded, encode, finish_attempt, recover_attempts, start_attempt
 
 
@@ -178,7 +178,11 @@ def attempt_metrics(db, row, snapshot, *, action=False, reference_bot=False):
     ):
         status = attempt["status"]
         result = json.loads(attempt["result"]) if attempt["result"] else {}
-        usage = result.get("usage", {})
+        usage = result.get("usage") or {}
+        cost = result.get("cost_usd")
+        if not reference_bot and snapshot["provider"] == "openai":
+            # Historical estimates could treat missing token counts as zero.
+            cost = token_cost(usage, prices_for(snapshot, row["model"]))
         validation = None
         if status == "invalid":
             validation = "illegal_action" if action else "invalid_forecast"
@@ -188,7 +192,7 @@ def attempt_metrics(db, row, snapshot, *, action=False, reference_bot=False):
             "validation": validation,
             "input_tokens": usage.get("input_tokens"),
             "output_tokens": usage.get("output_tokens"),
-            "cost_usd": result.get("cost_usd"),
+            "cost_usd": cost,
             "returned_model": result.get("returned_model"),
             "pricing_basis": pricing_basis,
         })

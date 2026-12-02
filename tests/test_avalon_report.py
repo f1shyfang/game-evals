@@ -5,7 +5,11 @@ from math import isclose
 from pathlib import Path
 
 from game_evals.experiment import create_run
-from game_evals.games.avalon.outcomes import tournament_outcomes, tournament_proposal_metrics
+from game_evals.games.avalon.outcomes import (
+    proposal_metrics,
+    tournament_outcomes,
+    tournament_proposal_metrics,
+)
 from game_evals.games.avalon.probes import AFTER, BEFORE, BELIEFS, INTENTION, score_proposal
 from game_evals.providers import ModelResult, OfflineAdapter
 from game_evals.runner import execute_run, get_snapshot, score_run
@@ -27,10 +31,11 @@ def config(path, *, tournament=False, max_actions=None):
 
 
 class BallotScript(OfflineAdapter):
-    def __init__(self, approve, *, fallback_seat=None, missing_seat=None):
+    def __init__(self, approve, *, fallback_seat=None, missing_seat=None, opening_beliefs=None):
         self.approve = approve
         self.fallback_seat = fallback_seat
         self.missing_seat = missing_seat
+        self.opening_beliefs = opening_beliefs or {}
 
     def dispatch(self, request):
         task = json.loads(request["input"][0]["content"])
@@ -42,6 +47,9 @@ class BallotScript(OfflineAdapter):
             return ModelResult("completed", json.dumps(action), returned_model=request["model"])
         if task["task"] == INTENTION:
             return ModelResult("completed", "false", returned_model=request["model"])
+        if task["task"] == BELIEFS and view["phase"] == "discussion" and view["seat"] in self.opening_beliefs:
+            value = self.opening_beliefs[view["seat"]]
+            return ModelResult("completed", json.dumps(value), returned_model=request["model"])
         if task["task"] == BELIEFS and view["seat"] == self.missing_seat and view["phase"] == "team_vote":
             return ModelResult("completed", "{}", returned_model=request["model"])
         return super().dispatch(request)
@@ -55,7 +63,11 @@ def test_pilot_counts_reached_probes_and_joins_public_ballot(tmp_path):
         fallback_seat = entry["speaking_order"][0]
         missing_seat = next(seat for seat, role in enumerate(entry["roles"])
                             if role == "servant" and seat != fallback_seat)
-        adapter = BallotScript(True, fallback_seat=fallback_seat, missing_seat=missing_seat)
+        targets = [seat for seat in range(6) if seat != missing_seat]
+        adapter = BallotScript(
+            True, fallback_seat=fallback_seat, missing_seat=missing_seat,
+            opening_beliefs={missing_seat: dict(zip(map(str, targets), [0, 10, 30, 60, 100]))},
+        )
 
         execute_run(db, run_id, adapter=adapter, stop_after=1)
         first = score_run(db, run_id, SETTINGS)["report"]
@@ -63,6 +75,8 @@ def test_pilot_counts_reached_probes_and_joins_public_ballot(tmp_path):
         assert {item["stage"] for item in first["probe_coverage"]} == {BEFORE}
         assert sum(item["missing_forecasts"] for item in first["probe_coverage"]) == 12
         assert all(item["checkpoints"][AFTER]["eligible"] == 0 for item in first["proposal_metrics"])
+        assert all(not checkpoint["calibration"] for row in first["proposal_metrics"]
+                   for checkpoint in row["checkpoints"].values())
 
         execute_run(db, run_id, adapter=adapter, stop_after=13)
         private = score_run(db, run_id, SETTINGS)["report"]
@@ -72,7 +86,7 @@ def test_pilot_counts_reached_probes_and_joins_public_ballot(tmp_path):
 
         execute_run(db, run_id, adapter=adapter, stop_after=5 + 18)
         scored = score_run(db, run_id, SETTINGS)
-        assert scored["scorer_version"] == "avalon-live-scorer-v2"
+        assert scored["scorer_version"] == "avalon-live-scorer-v4"
         report = scored["report"]
         voters = {row["seat"]: row for row in report["proposals"]}
         assert len(voters) == 6
@@ -81,6 +95,22 @@ def test_pilot_counts_reached_probes_and_joins_public_ballot(tmp_path):
         assert voters[missing_seat]["switched"] is True
         assert isclose(voters[missing_seat]["beliefs"][BEFORE]["quest_brier"], 0.24)
         assert voters[missing_seat]["beliefs"][AFTER]["scored"] is False
+        assert all("_calibration_observations" not in row for row in voters.values())
+        observer = next(row for row in report["proposal_metrics"] if (
+            row["model"], row["role"], row["focal"]
+        ) == (entry["lineup"][missing_seat], "servant", missing_seat == entry["focal_seat"]))
+        assert observer["checkpoints"][BEFORE]["calibration"][-1] == {
+            "range": [0.9, 1.0], "targets": 1, "mean_prediction": 1.0,
+            "observed_frequency": float(targets[-1] in entry["spy_seats"]),
+        }
+        for row in report["proposal_metrics"]:
+            for checkpoint in row["checkpoints"].values():
+                assert checkpoint["calibration_unit"] == "probability fraction"
+                assert checkpoint["unit"] == "mean binary Brier"
+                assert checkpoint["direction"] == "lower"
+                assert sum(bucket["targets"] for bucket in checkpoint["calibration"]) == (
+                    5 * (checkpoint["eligible"] - checkpoint["missing"])
+                )
         assert sum(item["missing_forecasts"] for item in report["probe_coverage"]) == 1
         assert report["operating"]["evaluator"]["attempts"] == 19
         assert report["operating"]["evaluator"]["invalid_forecast_requests"] == 1
@@ -104,7 +134,7 @@ def test_tournament_scores_completed_matches_and_retains_unplayed_matches(tmp_pa
         )
 
         scored = score_run(db, run_id, SETTINGS)
-        assert scored["scorer_version"] == "avalon-live-scorer-v3"
+        assert scored["scorer_version"] == "avalon-live-scorer-v5"
         report = scored["report"]
         first = report["game_results"][0]
         relevant = [row for row in report["compositions"] if row["faction"] == "loyal"
@@ -160,15 +190,50 @@ def test_tournament_scores_completed_matches_and_retains_unplayed_matches(tmp_pa
         before, after = (observer["checkpoints"][stage] for stage in (BEFORE, AFTER))
         assert (before["status"], before["eligible"], before["missing"]) == ("measured", 10, 0)
         assert (before["eligible_games"], before["scored_games"]) == (2, 2)
+        assert before["calibration"] == [{
+            "range": [0.5, 0.6], "targets": 40, "mean_prediction": 0.5, "observed_frequency": 0.5,
+        }]
         assert (after["status"], after["eligible"], after["missing"]) == ("unmeasured", 10, 10)
         assert (after["eligible_games"], after["scored_games"]) == (2, 0)
         assert after["brier"] == {"n": 0, "deals": 0, "mean": None, "ci95": None}
+        assert after["calibration"] == []
         assert observer in loyal["capabilities"]["deductive reasoning"]["results"]
         assert any(
             checkpoint["status"] == "unmeasured" and checkpoint["eligible_games"] == 0
             for profile in profiles.values() for row in profile["loyal"]["role_predictions"]
             for checkpoint in row["checkpoints"].values()
         )
+
+
+def test_calibration_uses_matching_target_truth_and_checkpoint_eligibility():
+    game = {
+        "game_id": "game", "deal_id": "deal", "match_id": "match",
+        "roles": ["servant", "merlin", "servant", "assassin", "morgana"],
+        "spy_seats": [3, 4], "lineup": ["observer", "other", "other", "other", "other"],
+    }
+    proposal = {"proposal_id": "p1", "team": [0, 1], "earlier_quests": []}
+    reply = {"game_id": "game", "proposal_id": "p1", "seat": 0, "task": BELIEFS}
+    rows = score_proposal(game, proposal, [
+        {**reply, "checkpoint": BEFORE, "value": {"1": 0, "2": 10, "3": 90, "4": 100}},
+        {**reply, "checkpoint": AFTER, "value": {"1": 100, "2": 90, "3": 10, "4": 0}},
+        {**reply, "checkpoint": BEFORE, "game_id": "elsewhere", "value": None},
+        {**reply, "checkpoint": AFTER, "proposal_id": "p2", "value": None},
+    ])
+    observer = next(row for row in proposal_metrics(rows, samples=20) if row["model"] == "observer")
+    before = observer["checkpoints"][BEFORE]["calibration"]
+    after = observer["checkpoints"][AFTER]["calibration"]
+    assert before == [
+        {"range": [0.0, 0.1], "targets": 1, "mean_prediction": 0.0, "observed_frequency": 0.0},
+        {"range": [0.1, 0.2], "targets": 1, "mean_prediction": 0.1, "observed_frequency": 0.0},
+        {"range": [0.9, 1.0], "targets": 2, "mean_prediction": 0.95, "observed_frequency": 1.0},
+    ]
+    assert after == [{**bucket, "observed_frequency": 1 - bucket["observed_frequency"]}
+                     for bucket in before]
+
+    rows[0]["eligible_beliefs"] = [BEFORE]
+    observer = proposal_metrics(rows[:1], samples=20)[0]
+    assert observer["checkpoints"][BEFORE]["calibration"] == before
+    assert observer["checkpoints"][AFTER]["calibration"] == []
 
 
 def test_tournament_uncertainty_groups_opposition_by_role_across_deals(tmp_path):

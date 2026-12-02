@@ -147,7 +147,7 @@ def build_live_report(db, run_id, snapshot, settings):
     report["timing"] = {"evaluator_execution": "serial", "games": timings}
     report["provider"] = snapshot["provider"]
     report["requested_models"] = snapshot["requested_models"]
-    version = {"werewolf": 3, "hanabi": 5}[snapshot["game"]]
+    version = {"werewolf": 4, "hanabi": 7}[snapshot["game"]]
     if snapshot["game"] == "hanabi" and snapshot.get("format") == "tournament":
-        version = 6
+        version = 8
     return f"{snapshot['game']}-live-scorer-v{version}", report

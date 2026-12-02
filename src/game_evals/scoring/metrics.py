@@ -29,6 +29,23 @@ def average(values: Iterable[float]) -> float | None:
     return mean(values) if values else None
 
 
+def calibration_bins(targets):
+    """Summarize predicted and observed frequencies over scored binary targets."""
+    bins = defaultdict(list)
+    for probabilities, truth in targets:
+        for target, value in probabilities.items():
+            bins[min(int(value * 10), 9)].append((value, truth[target]))
+    return [
+        {
+            "range": [index / 10, (index + 1) / 10],
+            "targets": len(bins[index]),
+            "mean_prediction": average(p for p, _ in bins[index]),
+            "observed_frequency": average(y for _, y in bins[index]),
+        }
+        for index in sorted(bins)
+    ]
+
+
 def clustered(values: Iterable[tuple[str, float]], *, samples: int, seed: int,
               weight_cases: bool = False) -> dict:
     """Average within each cluster, then resample whole clusters with replacement."""

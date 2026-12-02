@@ -10,6 +10,10 @@ from .replay.schedule import validate_development_snapshot, validate_repeat_sele
 from .replay_runner import SCORER_VERSION
 from .store import encode
 
+REPEAT_SELECTION_SCORER_VERSIONS = {
+    "avalon-replay-scorer-v1", "avalon-replay-scorer-v3", SCORER_VERSION,
+}
+
 
 def export_repeat_selection(db, report_id, path):
     """Publish the saved decision atomically, preserving any existing choice."""
@@ -27,7 +31,7 @@ def export_repeat_selection(db, report_id, path):
     snapshot = json.loads(row["snapshot"])
     selection = report.get("held_out_repeat_selection")
     if (
-        row["scorer_version"] not in {"avalon-replay-scorer-v1", SCORER_VERSION}
+        row["scorer_version"] not in REPEAT_SELECTION_SCORER_VERSIONS
         or snapshot.get("mode") != "replay"
         or report.get("split") != "development"
         or report.get("provider") != "openai"

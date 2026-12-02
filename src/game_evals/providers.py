@@ -111,14 +111,26 @@ def adapter_for(snapshot):
 
 
 def usage_cost(result, prices):
-    if prices is None or not result.usage:
+    return token_cost(result.usage, prices)
+
+
+def token_cost(usage, prices):
+    if prices is None or not isinstance(usage, dict):
         return None
-    input_tokens = result.usage.get("input_tokens", 0)
-    output_tokens = result.usage.get("output_tokens", 0)
-    cached = (result.usage.get("input_tokens_details") or {}).get("cached_tokens", 0)
+    input_tokens = usage.get("input_tokens")
+    output_tokens = usage.get("output_tokens")
+    if any(type(count) is not int or count < 0 for count in (input_tokens, output_tokens)):
+        return None
     input_rate = prices["input_per_million"]
+    cached_rate = prices.get("cached_input_per_million", input_rate)
+    cached = 0
+    if cached_rate != input_rate and input_tokens:
+        details = usage.get("input_tokens_details")
+        cached = details.get("cached_tokens") if isinstance(details, dict) else None
+        if type(cached) is not int or not 0 <= cached <= input_tokens:
+            return None
     return (
         (input_tokens - cached) * input_rate
-        + cached * prices.get("cached_input_per_million", input_rate)
+        + cached * cached_rate
         + output_tokens * prices["output_per_million"]
     ) / 1_000_000

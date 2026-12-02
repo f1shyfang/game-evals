@@ -65,10 +65,6 @@ def _probabilities(reply: Any, targets: tuple[int, ...], total: int) -> dict[int
     return {seat: reply[str(seat)] / 100 for seat in targets}
 
 
-def _brier(probabilities: Mapping[int, float], spies: set[int]) -> float:
-    return brier(probabilities, {seat: int(seat in spies) for seat in probabilities})
-
-
 def score_proposal(
     game: Mapping[str, Any],
     proposal: Mapping[str, Any],
@@ -82,6 +78,7 @@ def score_proposal(
     Proposal inputs specify team, earlier public quest events in replay schema, and a complete public
     ballot or null while pending. Reply records carry the probe request's keys
     and the accepted decoded value. Omitted or invalid replies count as missing.
+    Calibration observations are scorer-only inputs to the aggregate report.
     """
     game_id, proposal_id = game["game_id"], proposal["proposal_id"]
     saved = {}
@@ -108,6 +105,7 @@ def score_proposal(
     rows = []
     for seat, (role, model) in enumerate(zip(game["roles"], game["lineup"], strict=True)):
         targets = tuple(sorted(seats - {seat}))
+        truth = {target: int(target in spies) for target in targets}
         intention = saved.get((seat, BEFORE, INTENTION))
         if type(intention) is not bool:
             intention = None
@@ -122,8 +120,8 @@ def score_proposal(
         }
         ordinary = seat not in spies and role in ordinary_loyal_roles
         if ordinary:
-            uniform = _brier(dict.fromkeys(targets, 2 / len(targets)), spies)
-            constrained = _brier(quest_probabilities(targets, proposal["earlier_quests"]), spies)
+            uniform = brier(dict.fromkeys(targets, 2 / len(targets)), truth)
+            constrained = brier(quest_probabilities(targets, proposal["earlier_quests"]), truth)
         else:
             uniform = constrained = None
         rows.append({
@@ -144,12 +142,16 @@ def score_proposal(
             "ordinary_deduction": ordinary,
             "beliefs": {
                 checkpoint: {
-                    "brier": _brier(probabilities, spies) if probabilities is not None else None,
+                    "brier": brier(probabilities, truth) if probabilities is not None else None,
                     "uniform_brier": uniform if probabilities else None,
                     "quest_brier": constrained if probabilities else None,
                     "scored": probabilities is not None,
                 }
                 for checkpoint, probabilities in beliefs.items()
+            },
+            "_calibration_observations": {
+                checkpoint: (probabilities, truth)
+                for checkpoint, probabilities in beliefs.items() if probabilities is not None
             },
             "spy_suspicion": {
                 str(spy): {

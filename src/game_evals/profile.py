@@ -194,9 +194,11 @@ def _annotate_live_capabilities(pilot, capabilities, forecasts):
         ]
     entry = capabilities.get("communication efficiency", {})
     if pilot == "hanabi" and entry.get("status") == "measured":
+        # Older reports provide team scores and hint totals without a paired contrast.
         entry["results"] = [
             {"metric": "team_score_and_hints", "unit": "team points", "direction": "higher",
-             "hints_unit": "hints", **row}
+             "hints_unit": "hints", "hints_direction": "descriptive",
+             "comparison": "descriptive team outcome", **row}
             for row in entry["results"]
         ]
     entry = capabilities.get("cooperation", {})
@@ -247,6 +249,7 @@ def _live_evidence(source, report):
         comparisons.extend({
             **outcome_metric, "metric": "cooperation", **row,
         } for row in _paired_for(game.get("cooperation_headline", ()), model))
+        comparisons.extend(_paired_for(game.get("communication_efficiency", ()), model))
         comparisons.extend({
             "unit": "mean binary Brier", "comparison": "left minus right", **row,
         } for row in _paired_for(report.get("matched_beliefs", ()), model))

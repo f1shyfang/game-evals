@@ -11,7 +11,7 @@ import pytest
 from game_evals.experiment import create_run
 from game_evals.providers import ModelResult, OfflineAdapter
 from game_evals.repeat_export import export_repeat_selection
-from game_evals.runner import execute_run
+from game_evals.runner import execute_run, score_run
 from game_evals.store import open_store
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -44,6 +44,10 @@ def test_recorded_acceptance_via_cli(tmp_path):
     assert [event["position"] for event in dialogue["view"]["events"]] == list(range(2, 9))
     assert len(actions["attempts"]) == 1
     assert dialogue["attempts"] == []
+    partial = cli(database, "score", run_id, "--bootstrap-samples", "20")
+    pending = partial["report"]["models"]["gpt-5-nano"]["with_dialogue"]["usage_by_game"][0]
+    assert pending["missing_predictions"] == pending["usage"]["requests_without_attempts"] == 1
+    assert pending["usage"]["cost_usd"] is None
     for condition in conditions.values():
         payload = json.loads(condition["request"]["input"][0]["content"])
         assert payload["view"] == condition["view"]
@@ -67,9 +71,14 @@ def test_recorded_acceptance_via_cli(tmp_path):
         for condition in conditions:
             assert model[condition]["brier"]["estimate"] == pytest.approx(0.24)
             assert model[condition]["usage"]["attempts"] == 1
+            game, = model[condition]["usage_by_game"]
+            assert game["game_id"] == "1aKReQ"
+            assert game["scored_predictions"] == 1
+            assert game["usage"] == model[condition]["usage"]
+            assert game["usage"]["cost_usd_per_scored_prediction"] == 0
     inspected = cli(database, "inspect", *selection)
-    assert [item["id"] for item in inspected["reports"]] == [1, 2]
-    assert len({item["scorer_version"] for item in inspected["reports"]}) == 1
+    assert [item["id"] for item in inspected["reports"]] == [1, 2, 3]
+    assert {item["scorer_version"] for item in inspected["reports"]} == {"avalon-replay-scorer-v5"}
 
 
 def test_unknown_in_flight_attempt_is_preserved_and_retried(tmp_path):
@@ -89,6 +98,13 @@ def test_unknown_in_flight_attempt_is_preserved_and_retried(tmp_path):
         assert [row["status"] for row in attempts] == ["unknown", "completed", "completed"]
         assert attempts[0]["request_id"] == attempts[1]["request_id"]
         assert attempts[1]["request_id"] != attempts[2]["request_id"]
+        report = score_run(db, run_id, {"bootstrap_samples": 20, "bootstrap_seed": 0})["report"]
+        game, = report["models"]["gpt-5-nano"]["actions_only"]["usage_by_game"]
+        assert game["scored_predictions"] == 1
+        assert game["usage"]["attempts"] == 2
+        assert game["usage"]["cost_usd"] == 0
+        assert game["usage"]["attempts_without_recorded_cost"] == 1
+        assert game["usage"]["cost_usd_per_scored_prediction"] is None
 
 
 def test_invalid_forecast_gets_one_correction_and_remains_missing():
@@ -142,8 +158,43 @@ def test_responses_adapter_captures_usage_and_exact_body_without_network():
     }) == pytest.approx(240 / 1_000_000)
 
 
+@pytest.mark.parametrize(("usage", "cached_rate", "expected"), [
+    ({"input_tokens": 5}, 1, None),
+    ({"output_tokens": 2}, 1, None),
+    ({"input_tokens": 5, "output_tokens": 2}, 1, None),
+    ({"input_tokens": 5, "output_tokens": 2, "input_tokens_details": {"cached_tokens": 6}}, 1, None),
+    ({"input_tokens": 5, "output_tokens": 2}, 2, 16 / 1_000_000),
+    ({"input_tokens": 0, "output_tokens": 0}, 1, 0),
+])
+def test_attempt_cost_requires_counters_used_by_the_rate_card(usage, cached_rate, expected):
+    from game_evals.providers import token_cost
+
+    prices = {"input_per_million": 2, "cached_input_per_million": cached_rate, "output_per_million": 3}
+    assert token_cost(usage, prices) == expected
+
+
+def test_rescoring_partial_usage_does_not_count_an_old_zero_as_complete():
+    from game_evals.runner import attempt_metrics
+
+    with open_store(":memory:") as db:
+        run = create_run(db, FIXTURE)
+        execute_run(db, run, stop_after=1)
+        row = db.execute("SELECT * FROM requests WHERE status='completed'").fetchone()
+        with db:
+            db.execute("UPDATE attempts SET result=json_remove(result, '$.usage.output_tokens')")
+        snapshot = {
+            "provider": "openai",
+            "pricing": {"basis": "fixture", "models": {
+                row["model"]: {"input_per_million": 2, "output_per_million": 3},
+            }},
+        }
+        attempt, = attempt_metrics(db, row, snapshot)["attempts"]
+        assert attempt["cost_usd"] is None
+        assert attempt["input_tokens"] == 0
+
+
 def test_scored_development_run_exports_valid_held_out_settings_without_network(tmp_path, monkeypatch):
-    from game_evals.runner import get_snapshot, score_run
+    from game_evals.runner import get_snapshot
 
     class FakePaidProvider:
         def dispatch(self, request):
@@ -195,6 +246,13 @@ def test_scored_development_run_exports_valid_held_out_settings_without_network(
         original_modified = path.stat().st_mtime_ns
         assert export_repeat_selection(db, report_id, path) == result
         assert path.stat().st_mtime_ns == original_modified
+        for legacy_version in ("avalon-replay-scorer-v1", "avalon-replay-scorer-v3"):
+            legacy_id = db.execute(
+                """INSERT INTO reports(run_id, scorer_version, settings, report)
+                   SELECT run_id, ?, settings, report FROM reports WHERE id=?""",
+                (legacy_version, report_id),
+            ).lastrowid
+            assert export_repeat_selection(db, legacy_id, path) == {**result, "report_id": legacy_id}
 
         frozen = get_snapshot(db, create_run(db, config))
         assert frozen["repeat_decision"] == decision
@@ -209,8 +267,6 @@ def test_scored_development_run_exports_valid_held_out_settings_without_network(
 
 
 def test_export_requires_an_eligible_saved_report(tmp_path):
-    from game_evals.runner import score_run
-
     path = tmp_path / "selection.json"
     with open_store(":memory:") as db:
         with pytest.raises(ValueError, match="Unknown report 1"):

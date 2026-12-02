@@ -5,8 +5,8 @@ from collections import defaultdict
 from collections.abc import Mapping
 from itertools import combinations
 
-from .metrics import average, brier, clustered, index_rows, matched, percentile, rate
-from .replay import BENCHMARK_MODELS, _calibration, _repeat_summary
+from .metrics import average, brier, calibration_bins, clustered, index_rows, matched, percentile, rate
+from .replay import BENCHMARK_MODELS, _repeat_summary
 from .usage import operating_report
 
 CAPABILITIES = {
@@ -176,7 +176,7 @@ def _forecast_measures(rows, *, samples, seed):
                    "skill": matched(values, scores, samples=samples, seed=seed)}
             for name, values in baselines.items()
         },
-        "calibration": _calibration(observations),
+        "calibration": calibration_bins(observations),
         "repeat_variation": _repeat_summary(scores),
     }
 
@@ -303,6 +303,59 @@ def _comparisons(candidates, *, samples, seed):
             "left_scheduled": len(a), "right_scheduled": len(b),
             **matched(a_scores, b_scores, samples=samples, seed=seed),
         }
+
+
+def _communication_efficiency(grouped, models, *, samples, seed):
+    """Compare complete score and hint pairs within each controlled lineup stratum."""
+    models = set(models)
+    candidate_pairs = list(combinations(sorted(models), 2))
+    strata = defaultdict(lambda: defaultdict(list))
+    for (game, _, partner, _), candidates in grouped.items():
+        if game != "hanabi":
+            continue
+        for candidate, rows in candidates.items():
+            if candidate not in models:
+                continue
+            for row in rows:
+                strata[partner, row.get("hint_budget"), row["focal_seat"]][candidate].append(row)
+
+    for (partner, budget, seat), candidates in strata.items():
+        scheduled = {candidate: index_rows(rows, _matched_key) for candidate, rows in candidates.items()}
+        for left, right in candidate_pairs:
+            a, b = scheduled.get(left, {}), scheduled.get(right, {})
+            if not (a or b):
+                continue
+            common = a.keys() & b.keys()
+            incomplete = unknown_budget = missing_hints = 0
+            differences = []
+            for key in sorted(common):
+                left_score, right_score = outcome(a[key]), outcome(b[key])
+                left_hints, right_hints = a[key].get("hints_used"), b[key].get("hints_used")
+                if left_score is None or right_score is None:
+                    incomplete += 1
+                elif budget is None:
+                    unknown_budget += 1
+                elif left_hints is None or right_hints is None:
+                    missing_hints += 1
+                else:
+                    differences.append((key[0], left_score - right_score, left_hints - right_hints))
+            yield {
+                "metric": "team_score_and_hints", "unit": "team points", "direction": "higher",
+                "hints_unit": "hints", "hints_direction": "descriptive",
+                "left": left, "right": right, "partner": partner, "hint_budget": budget,
+                "candidate_seat": seat, "comparison": "left minus right",
+                "left_scheduled": len(a), "right_scheduled": len(b),
+                "matched_scheduled_cases": len(common),
+                "left_unmatched_cases": len(a) - len(common), "right_unmatched_cases": len(b) - len(common),
+                "incomplete_cases": incomplete, "unknown_hint_budget_cases": unknown_budget,
+                "missing_hints_cases": missing_hints, "paired_cases": len(differences),
+                "team_score_difference": clustered(
+                    ((deal, score) for deal, score, _ in differences), samples=samples, seed=seed,
+                ),
+                "hints_used_difference": clustered(
+                    ((deal, hints) for deal, _, hints in differences), samples=samples, seed=seed,
+                ),
+            }
 
 
 def _hanabi_cooperation(grouped, models, *, samples, seed):
@@ -443,6 +496,9 @@ def pilot_report(games, *, requests=(), ballots=(), models=BENCHMARK_MODELS,
             ],
         }
         if game == "hanabi":
+            summary["communication_efficiency"] = list(
+                _communication_efficiency(grouped, result["models"], **settings),
+            )
             summary["forecast_cases"] = [
                 {
                     "game_id": row["game_id"], "deal_id": row["deal_id"],
@@ -494,7 +550,10 @@ def _profile(games, models):
                         if row["model"] == model and row["first_attempt_legality"]["denominator"]
                     ]
                 elif metric == "team_score_and_hints":
-                    measures = [row for row in game_outcomes if row["hints_used"]["cases"]]
+                    measures = [
+                        row for row in game["communication_efficiency"]
+                        if model in (row["left"], row["right"]) and row["paired_cases"]
+                    ]
                 elif metric == "matched_outcomes":
                     measures = [
                         {"partner": row["partner"], "unit": "team points", **difference}

@@ -193,18 +193,22 @@ def score(db, run_id, snapshot, settings):
         )
         report["matchup_proposal_metrics"] = tournament_proposal_metrics(games, proposals, **options)
         report["measurements"]["capability_profile"] = _tournament_capability_profile(report)
-        scorer_version = "avalon-live-scorer-v3"
+        scorer_version = "avalon-live-scorer-v5"
     else:
         winners = {game["game_id"]: game["winner"] for game in games}
         suspicion = focal_spy_suspicion(games, proposals, **options)
         report = pilot_report(games, requests=records, models=models, **options)
         report.update(pilot_outcomes(games, winners, **options), focal_spy_suspicion=suspicion)
         _capabilities(report, metrics, suspicion)
-        scorer_version = "avalon-live-scorer-v2"
+        scorer_version = "avalon-live-scorer-v4"
 
     report.update(
         game="avalon", format=snapshot.get("format", "pilot"), game_results=games,
-        proposals=proposals, proposal_metrics=metrics, probe_coverage=_probe_coverage(proposals),
+        proposals=[
+            {key: value for key, value in row.items() if key != "_calibration_observations"}
+            for row in proposals
+        ],
+        proposal_metrics=metrics, probe_coverage=_probe_coverage(proposals),
         timing={"evaluator_execution": "serial", "games": timings},
         provider=snapshot["provider"], requested_models=snapshot["requested_models"],
         model_versions=model_versions,

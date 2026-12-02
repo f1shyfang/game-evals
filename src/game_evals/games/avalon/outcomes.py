@@ -7,7 +7,7 @@ from random import Random
 from statistics import mean
 from typing import Any
 
-from ...scoring.metrics import percentile
+from ...scoring.metrics import calibration_bins, percentile
 from .probes import AFTER, BEFORE
 
 
@@ -122,9 +122,16 @@ def _proposal_measures(group, samples, seed):
     for checkpoint in (BEFORE, AFTER):
         eligible = [row for row in group if checkpoint in row.get("eligible_beliefs", (BEFORE, AFTER))]
         checkpoints[checkpoint] = {
+            "unit": "mean binary Brier",
+            "direction": "lower",
             "eligible": len(eligible),
             "missing": sum(not row["beliefs"][checkpoint]["scored"] for row in eligible),
             "brier": _measure(eligible, lambda row: row["beliefs"][checkpoint]["brier"], samples, seed),
+            "calibration_unit": "probability fraction",
+            "calibration": calibration_bins(
+                row["_calibration_observations"][checkpoint] for row in eligible
+                if checkpoint in row.get("_calibration_observations", {})
+            ),
             "uniform_brier": _measure(
                 eligible, lambda row: row["beliefs"][checkpoint]["uniform_brier"], samples, seed,
             ),

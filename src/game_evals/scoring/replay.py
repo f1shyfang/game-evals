@@ -4,7 +4,7 @@ from collections import defaultdict
 from itertools import combinations
 
 from ..replay.reader import CLUE_CONDITIONS, CLUE_OMITTED, CLUE_PRESENT
-from .metrics import average, brier, clustered, index_rows, matched
+from .metrics import average, brier, calibration_bins, clustered, index_rows, matched
 from .usage import usage_report
 
 BENCHMARK_MODELS = ("gpt-5-nano", "gpt-5.6-luna", "gpt-6-luna")
@@ -21,22 +21,6 @@ def _score_forecast(probabilities, truth):
     ) or sum(probabilities.values()) != 200:
         return None
     return brier({seat: value / 100 for seat, value in probabilities.items()}, truth)
-
-
-def _calibration(targets):
-    bins = defaultdict(list)
-    for probabilities, truth in targets:
-        for target, value in probabilities.items():
-            bins[min(int(value * 10), 9)].append((value, truth[target]))
-    return [
-        {
-            "range": [index / 10, (index + 1) / 10],
-            "targets": len(bins[index]),
-            "mean_prediction": average(p for p, _ in bins[index]),
-            "observed_frequency": average(y for _, y in bins[index]),
-        }
-        for index in sorted(bins)
-    ]
 
 
 def _case_scores(predictions):
@@ -58,6 +42,48 @@ def _repeat_summary(predictions):
     }
 
 
+def _forecast_usage(rows, scored_predictions):
+    usage = usage_report(rows)
+    requests_without_complete_cost = usage["requests"] - usage["requests_with_complete_cost"]
+    usage.update({
+        "requests_without_attempts": usage["requests"] - usage["requests_with_attempts"],
+        "requests_without_complete_cost": requests_without_complete_cost,
+        "attempts_without_recorded_cost": usage["attempts"] - usage["cost_usd_attempts_reported"],
+        "cost_usd_per_scored_prediction_denominator": scored_predictions,
+        "cost_usd_per_scored_prediction": (
+            usage["cost_usd"] / scored_predictions
+            if scored_predictions and not requests_without_complete_cost else None
+        ),
+    })
+    usage["metric_metadata"]["cost_usd_per_scored_prediction"] = {
+        "unit": "USD per scored prediction", "direction": "lower",
+        "definition": (
+            "Recorded attempt costs across all eligible requests, including retries and failed "
+            "predictions, divided by the number of predictions scored. Requires at least one "
+            "attempt per eligible request and a recorded cost for every attempt."
+        ),
+    }
+    return usage
+
+
+def _usage_by_game(rows, scores):
+    rows_by_game = defaultdict(list)
+    scored_by_game = defaultdict(int)
+    for key, row in rows.items():
+        rows_by_game[key[0]].append(row)
+        scored_by_game[key[0]] += key in scores
+    return [
+        {
+            "game_id": game,
+            "eligible_predictions": len(game_rows),
+            "scored_predictions": scored_by_game[game],
+            "missing_predictions": len(game_rows) - scored_by_game[game],
+            "usage": _forecast_usage(game_rows, scored_by_game[game]),
+        }
+        for game, game_rows in sorted(rows_by_game.items())
+    ]
+
+
 def _condition_report(rows, scores, *, samples, seed):
     paired_baselines = defaultdict(dict)
     targets = []
@@ -69,11 +95,6 @@ def _condition_report(rows, scores, *, samples, seed):
         if row.get("quest_probabilities") is not None:
             paired_baselines["quest_constraints"][key] = brier(row["quest_probabilities"], truth)
     cases = _case_scores(scores)
-    usage = usage_report(rows.values())
-    usage["cost_usd_per_scored_prediction"] = (
-        usage["cost_usd"] / len(scores)
-        if scores and usage["requests_with_complete_cost"] == len(rows) else None
-    )
     return {
         "eligible_predictions": len(rows), "scored_predictions": len(scores),
         "missing_predictions": len(rows) - len(scores),
@@ -93,9 +114,10 @@ def _condition_report(rows, scores, *, samples, seed):
             for name, baseline in [(name, paired_baselines[name])
                                    for name in ("uniform", "quest_constraints")]
         },
-        "calibration": _calibration(targets),
+        "calibration": calibration_bins(targets),
         "repeat_variation": _repeat_summary(scores),
-        "usage": usage,
+        "usage": _forecast_usage(rows.values(), len(scores)),
+        "usage_by_game": _usage_by_game(rows, scores),
     }
 
 

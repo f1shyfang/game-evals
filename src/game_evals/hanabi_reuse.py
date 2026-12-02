@@ -11,7 +11,7 @@ from .live_games import binding, rules_version
 from .live_reporting import build_hanabi_tournament_report, read_live_game
 from .runner import get_snapshot
 
-SCORER_VERSION = "hanabi-tournament-reuse-scorer-v1"
+SCORER_VERSION = "hanabi-tournament-reuse-scorer-v2"
 
 
 def _validate_runs(pilot, tournament, engine):

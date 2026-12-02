@@ -94,6 +94,7 @@ def test_offline_clue_run_persists_provenance_and_scores(tmp_path):
         assert result["status"] == "completed"
         assert result["processed"] == 1350
         saved = score_run(db, run_id, settings)
+        assert saved["scorer_version"] == "avalon-replay-scorer-v6"
         report = saved["report"]
         profile = build_profile(db, [saved["report_id"]])
         snapshot = json.loads(db.execute("SELECT snapshot FROM runs WHERE id=?", (run_id,)).fetchone()[0])
@@ -115,6 +116,8 @@ def test_offline_clue_run_persists_provenance_and_scores(tmp_path):
             assert arm["scored_predictions"] == 9
             assert arm["scored_games"] == 3
             assert arm["usage"]["attempts"] == 9
+            assert len(arm["usage_by_game"]) == 3
+            assert sum(game["usage"]["attempts"] for game in arm["usage_by_game"]) == 9
             assert arm["brier"]["estimate"] == pytest.approx(0.24)
 
 

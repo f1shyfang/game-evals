@@ -50,6 +50,8 @@ For a first-encounter Hanabi tournament, declare both `development_field` and `h
 
 Hanabi pilot and tournament measurements include a `forecast_cases` table. Each row identifies the game, seat, model, partner, checkpoint and repeat, along with availability of the prediction and scoring key and whether the engine supplied the target action.
 
+Hanabi’s `communication_efficiency` rows compare team points and hints used on the same deals, with partner, seat, repeat and hint budget held fixed. Both estimates use the same completed pairs. Hint counts describe how the team played. Live Avalon reports group private spy forecasts by observer role and checkpoint, showing the number of targets, mean prediction and observed spy frequency in each populated calibration bin.
+
 The Werewolf fixture uses `[advocated_choices]` to designate ballot targets before play. Reports count voters who switched toward or away from each target and those who stayed aligned. They disclose missing intentions, fallback ballots and unavailable runoff targets. The choices are private to the scorer. A switch describes the voter's response across the whole discussion. Establishing a speaker's persuasiveness would require evidence about that speaker's contribution.
 
 To measure live outcome consistency, set `repeats` in the experiment TOML. The scorer groups games that started from the same setup and reports how much their outcomes varied. Repeated live games can produce different speeches, moves, and histories.
@@ -59,6 +61,8 @@ To test how much an earlier clue affects a later replay forecast, run and score 
 ## Run paid experiments
 
 The optional `openai` install extra enables the Responses API adapter. Paid experiments require an OpenAI project credential with access to the configured models and a frozen pricing basis in TOML. Reports include requested and returned IDs, usage, and cost estimates for observed attempts.
+
+Recorded Avalon reports break resource usage down by model, condition and game. Cost per scored prediction includes retries and failed predictions. It is undefined when cost coverage is incomplete or there are no scored predictions. A paid cost estimate requires the token counts used by its frozen rate card, including cached input tokens when they affect the estimate.
 
 For the recorded replay, run `experiments/avalon_replay_dev.toml` first. After the development run finishes, score it and pass the returned numeric `report_id` to the export command.
 
