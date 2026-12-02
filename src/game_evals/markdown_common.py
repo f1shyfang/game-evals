@@ -20,7 +20,8 @@ def joined_values(items, separator=", "):
     return separator.join("—" if item is None else str(item) for item in items) or "None"
 
 
-def _cell(value):
+def literal(value):
+    """Escape saved data for a Markdown cell or inline heading text."""
     if value is None:
         return "—"
     value = html.escape(str(value), quote=False)
@@ -31,6 +32,6 @@ def _cell(value):
 
 def table(headers, rows):
     def line(cells):
-        return "| " + " | ".join(_cell(cell) for cell in cells) + " |"
+        return "| " + " | ".join(literal(cell) for cell in cells) + " |"
 
     return "\n".join([line(headers), line(["---"] * len(headers)), *(line(row) for row in rows)])

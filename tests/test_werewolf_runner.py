@@ -83,7 +83,7 @@ class WerewolfRunnerTests(unittest.TestCase):
                         self.assertEqual(json.loads(row["scoring_key"])["targets"], ["P1", "P2"])
                 execute_run(db, run_id, adapter=ScriptedAdapter())
                 result = score_run(db, run_id, {"bootstrap_samples": 10, "bootstrap_seed": 5})
-                self.assertEqual(result["scorer_version"], "werewolf-live-scorer-v5")
+                self.assertEqual(result["scorer_version"], "werewolf-live-scorer-v6")
                 report = result["report"]
                 saved = db.execute(
                     "SELECT COUNT(*) FROM requests WHERE run_id=? AND condition='probe'", (run_id,)

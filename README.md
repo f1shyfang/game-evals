@@ -100,7 +100,10 @@ Run the pilots in the same database and score each run. Pass the numeric report 
 
 ```sh
 game-evals profile 1 2 3 4 > capability-profile.json
+game-evals profile --format markdown 1 2 3 4 > capability-profile.md
 ```
+
+The Markdown profile shows candidate measurement status for every capability by model and game, with evidence tables for each selected scoring pass. Offline and development reports retain their own labels, counts and intervals. In Werewolf, changes in an observer’s belief during discussion remain visible while the individual deception capability stays unmeasured.
 
 You can also select a subset of the four pilots. The JSON groups evidence by model and game, identifies its source report, and labels offline and development evidence. Reusing the same report IDs preserves the selected scoring passes when a run is rescored.
 

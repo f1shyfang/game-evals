@@ -148,8 +148,10 @@ def _annotate_live_capabilities(pilot, capabilities, forecasts):
         if playability:
             capabilities["probabilistic reasoning"] = {"status": "measured", "results": playability}
     if pilot == "werewolf":
-        # Older reports attributed a voter's response to that model as a speaker.
+        # Older reports credited the observer with persuasion and deception.
+        # The saved discussion rows describe that observer's beliefs and votes.
         capabilities["persuasion"] = {"status": "unmeasured"}
+        capabilities["deception"] = {"status": "unmeasured"}
         beliefs = [
             row for row in forecasts
             if row["metric"] in {"villager_belief", "seer_checked_belief", "seer_inferred_belief"}

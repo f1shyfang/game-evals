@@ -51,6 +51,7 @@ def parser():
         scorer.add_argument("--bootstrap-seed", type=int, default=0)
     profile = sub.add_parser("profile", help="Combine saved pilot scoring reports by model and game")
     profile.add_argument("report_ids", type=positive, nargs="+", metavar="REPORT_ID")
+    profile.add_argument("--format", choices=("json", "markdown"), default="json", help="Output format (default: json)")
     export = sub.add_parser("export-report", help="Print a saved scoring report as Markdown")
     export.add_argument("report_id", type=positive)
     selection = sub.add_parser(
@@ -75,7 +76,12 @@ def main(argv=None):
                 return 0
             if args.command == "profile":
                 from .profile import build_profile
-                emit(build_profile(db, args.report_ids))
+                profile = build_profile(db, args.report_ids)
+                if args.format == "markdown":
+                    from .markdown_profile import render_profile
+                    sys.stdout.write(render_profile(profile))
+                else:
+                    emit(profile)
                 return 0
             if args.command == "export-repeat-selection":
                 from .repeat_export import export_repeat_selection

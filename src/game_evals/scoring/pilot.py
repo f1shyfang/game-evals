@@ -17,7 +17,7 @@ CAPABILITIES = {
     "cooperation": {"hanabi": "matched_outcomes"},
     "persuasion": {},
     "negotiation": {},
-    "deception": {"avalon": "discussion", "werewolf": "discussion"},
+    "deception": {"avalon": "discussion"},
     "long-horizon planning": {},
     "adaptability": {"hanabi": "partner_history_gain"},
     "context retention": {},

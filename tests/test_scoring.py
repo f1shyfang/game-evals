@@ -251,7 +251,10 @@ def test_werewolf_matched_role_whole_discussion_and_runoff():
         "previous_ballot": "P4", "advocated_choice": "P3", "belief_before": .25, "belief_after": .5,
         "false_proposition": "P2 is a villager",
     }
-    report = pilot_report(games, ballots=[row], models=["a", "b"], samples=25)["games"][0]
+    saved = pilot_report(games, ballots=[row], models=["a", "b"], samples=25)
+    assert all(profile["capabilities"]["deception"] == {"status": "unmeasured"}
+               for profile in saved["capability_profile"])
+    report = saved["games"][0]
     approx(report["outcomes"][0]["paired_differences"][0]["estimate"], 1)
     discussion = report["discussion"][0]
     assert discussion["joined_ballots"] == [row]

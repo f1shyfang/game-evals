@@ -12,8 +12,14 @@ def render_operating(report, game_name):
         scopes.append((("All seats", None, None), overall))
     for row in game.get("operating_by_model", ()):
         scopes.append(((row.get("model"), row.get("role"), row.get("partner")), row))
+    return operating_tables(scopes)
+
+
+def operating_tables(scopes, heading_level=2):
+    heading = "#" * heading_level
+    subheading = heading + "#"
     if not scopes:
-        return "## Operating statistics\n\nOperating statistics were unavailable in this scoring pass."
+        return f"{heading} Operating statistics\n\nOperating statistics were unavailable in this scoring pass."
 
     actions, requests, costs = [], [], []
     for scope, stats in scopes:
@@ -42,17 +48,17 @@ def render_operating(report, game_name):
             ))
     identity = ("Model", "Role", "Partner")
     sections = [
-        "## Operating statistics", "### Action legality and engine moves",
+        f"{heading} Operating statistics", f"{subheading} Action legality and engine moves",
         table((*identity, "Action requests", "First attempts assessed", "Legal first attempts",
                "First-attempt legal fraction", "Illegal first attempts", "Retries assessed",
                "Legal retries", "Recovery fraction", "Engine moves", "Games with engine moves"), actions),
     ]
     if requests:
         sections.extend([
-            "### Requests and retries",
+            f"{subheading} Requests and retries",
             table((*identity, "Stream", "Requests", "Requests with attempts", "Attempts",
                    "Retried requests", "Requests with invalid forecasts", "Returned model IDs"), requests),
-            "### Inference cost",
+            f"{subheading} Inference cost",
             "Recorded cost includes priced attempts. Cost per request requires complete cost coverage.",
             table((*identity, "Stream", "Fully priced requests", "Priced attempts", "Recorded USD",
                    "USD per request", "Pricing basis"), costs),

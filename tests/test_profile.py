@@ -64,8 +64,12 @@ def test_profile_preserves_evidence_from_each_pilot(tmp_path):
         shared_fields = ("bootstrap", "models", "operating", "games", "capability_profile")
         nested_report = dict(wolf["report"])
         nested_report["shared"] = {key: nested_report.pop(key) for key in shared_fields}
+        for entry in nested_report["shared"]["capability_profile"]:
+            entry["capabilities"]["deception"] = {"status": "measured", "results": [{"role": "villager"}]}
         nested_id = save_report(db, get_snapshot(db, wolf["run_id"]), wolf, nested_report)
         nested = build_profile(db, [nested_id])["models"][MODEL]["werewolf"]["evidence"][0]
+        assert nested["capabilities"]["deception"] == {"status": "unmeasured"}
+        assert nested["discussion"] == profile["models"][MODEL]["werewolf"]["evidence"][0]["discussion"]
         assert nested["forecasts"] == profile["models"][MODEL]["werewolf"]["evidence"][0]["forecasts"]
 
     assert list(profile["sources"]) == [str(report_id) for report_id in ids]

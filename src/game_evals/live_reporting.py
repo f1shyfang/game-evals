@@ -161,7 +161,7 @@ def build_live_report(db, run_id, snapshot, settings):
     report["timing"] = {"evaluator_execution": "serial", "games": timings}
     report["provider"] = snapshot["provider"]
     report["requested_models"] = snapshot["requested_models"]
-    version = {"werewolf": 5, "hanabi": 7}[snapshot["game"]]
+    version = {"werewolf": 6, "hanabi": 7}[snapshot["game"]]
     if snapshot["game"] == "hanabi" and snapshot.get("format") == "tournament":
         version = 8
     if snapshot["game"] == "hanabi" and snapshot.get("partner_history_probe"):
