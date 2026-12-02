@@ -95,6 +95,8 @@ def _forecast_measures(rows, *, samples, seed):
     return {
         "unit": "multiclass Brier" if multiclass else "mean binary Brier",
         "direction": "lower",
+        "eligible_games": len({row["game_id"] for row in rows}),
+        "scored_games": len({key[1] for key in scores}),
         "eligible_predictions": len(rows),
         "scored_predictions": len(scores),
         "missing_predictions": len(rows) - len(scores) - len(fallback_scores),

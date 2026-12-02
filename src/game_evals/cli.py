@@ -43,6 +43,13 @@ def parser():
     score.add_argument("run_id")
     score.add_argument("--bootstrap-samples", type=positive, default=2000)
     score.add_argument("--bootstrap-seed", type=int, default=0)
+    profile = sub.add_parser("profile", help="Combine saved pilot scoring reports by model and game")
+    profile.add_argument("report_ids", type=positive, nargs="+", metavar="REPORT_ID")
+    selection = sub.add_parser(
+        "export-repeat-selection", help="Save a development report’s held-out repeat decision",
+    )
+    selection.add_argument("report_id", type=positive)
+    selection.add_argument("path", help="Destination JSON file used by the held-out experiment")
     return command
 
 
@@ -54,6 +61,14 @@ def main(argv=None):
     args = parser().parse_args(argv)
     try:
         with open_store(args.db) as db:
+            if args.command == "profile":
+                from .profile import build_profile
+                emit(build_profile(db, args.report_ids))
+                return 0
+            if args.command == "export-repeat-selection":
+                from .repeat_export import export_repeat_selection
+                emit(export_repeat_selection(db, args.report_id, args.path))
+                return 0
             if args.command == "inspect":
                 emit(inspect_run(
                     db, args.run_id, game=args.game, seat=args.seat, checkpoint=args.checkpoint

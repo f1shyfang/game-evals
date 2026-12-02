@@ -76,7 +76,8 @@ def replay_report(db, run_id, snapshot, settings):
     report["provider"] = snapshot["provider"]
     if (
         snapshot["split"] == "development" and snapshot["provider"] == "openai"
-        and not snapshot.get("fixture") and all(row["status"] != "pending" for row in rows)
+        and not snapshot.get("fixture") and len(rows) == snapshot["request_count"]
+        and all(row["status"] in {"completed", "missing"} for row in rows)
     ):
         evidence = [
             {**dict(row), "view": json.loads(row["view"]), "scoring_key": json.loads(row["scoring_key"])}

@@ -176,6 +176,20 @@ class AvalonReplayTests(unittest.TestCase):
             resolve_schedule(
                 {**config, "repeat_selection": {**selection, "prompt_sha256": "different"}}, EXPERIMENTS
             )
+        dry_run, _, _ = resolve_schedule(
+            {**config, "provider": "offline", "repeat_selection": selection}, EXPERIMENTS
+        )
+        self.assertEqual(dry_run["requested_models"], selection["requested_models"])
+        self.assertEqual(dry_run["provider"], "offline")
+        with self.assertRaisesRegex(ValueError, "count or rankings"):
+            resolve_schedule(
+                {**config, "repeat_selection": {**selection, "repeats": 3}}, EXPERIMENTS
+            )
+        with self.assertRaisesRegex(ValueError, "invalid development evidence"):
+            resolve_schedule(
+                {**config, "repeat_selection": {**selection, "missing_development_predictions": 1}},
+                EXPERIMENTS,
+            )
 
         for identity in list(responses):
             game, seat, checkpoint, model, repeat = identity
@@ -192,6 +206,9 @@ class AvalonReplayTests(unittest.TestCase):
         responses.pop(next(iter(responses)))
         incomplete = choose_held_out_repeats(snapshot, rows, responses, development_run_id="development")
         self.assertEqual((incomplete["repeats"], incomplete["missing_development_predictions"]), (3, 1))
+        self.assertEqual(resolve_schedule(
+            {**config, "repeat_selection": incomplete}, EXPERIMENTS,
+        )[0]["repeats"], 3)
 
 
 if __name__ == "__main__":

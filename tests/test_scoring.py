@@ -188,6 +188,23 @@ def test_pilot_reports_cost_coverage_fallback_and_ballot_joins():
     assert brier({"a": .25, "b": .75}, {"a": 1, "b": 0}, multiclass=True) == 1.125
 
 
+def test_forecast_variation_compares_repeats_at_the_same_checkpoint():
+    game = hanabi("one", ("a", "b"), 13)
+    forecast = {
+        "game_id": game["game_id"], "deal_id": "one", "seat": 0,
+        "model": "a", "partner": "b", "kind": "forecast", "metric": "own_playability",
+        "truth": {"0": True},
+    }
+    requests = [
+        {**forecast, "checkpoint_id": checkpoint, "repeat": repeat, "probabilities": {"0": p}}
+        for checkpoint, repeat, p in [("early", 1, 1), ("early", 2, .5), ("late", 1, 0)]
+    ]
+    report = pilot_report([game], requests=requests, models=["a"], samples=25)
+    metric, = report["games"][0]["forecasts"]
+    assert metric["eligible_games"] == metric["scored_games"] == 1
+    assert metric["repeat_variation"] == {"repeated_cases": 1, "mean_within_case_range": .25}
+
+
 def test_werewolf_matched_role_whole_discussion_and_runoff():
     common = {
         "game": "werewolf", "status": "complete", "deal_id": "common", "match_id": "common",

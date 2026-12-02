@@ -79,6 +79,10 @@ def resolve_schedule(config, directory):
         raise ValueError(f"Unknown Avalon replay split {split!r}")
     if fixture and (split != "development" or config["provider"] != "offline"):
         raise ValueError("Replay fixtures require the offline provider and development split")
+    requested_models = (
+        REQUESTED_MODELS.copy() if config["provider"] == "openai" or split == "held_out"
+        else {model: model for model in configured_models}
+    )
     if split == "held_out":
         selection = config.get("repeat_selection")
         if isinstance(selection, str):
@@ -88,8 +92,8 @@ def resolve_schedule(config, directory):
                     "Held-out replay requires the saved development repeat selection at "
                     f"{selection_path}"
                 )
-            selection = json.loads(selection_path.read_text())
-        repeats = _frozen_repeat_count(selection, manifest)
+            selection = json.loads(selection_path.read_text(encoding="utf-8"))
+        repeats = validate_repeat_selection(selection, manifest, requested_models)
     else:
         selection = None
         repeats = 1 if fixture else 3
@@ -106,9 +110,9 @@ def resolve_schedule(config, directory):
         "manifest_sha256": _manifest_fingerprint(manifest),
         "split": split,
         "games": games,
+        "models": list(configured_models),
         "active_models": models,
-        "requested_models": REQUESTED_MODELS if config["provider"] == "openai"
-        else {model: model for model in configured_models},
+        "requested_models": requested_models,
         "checkpoint_rule": CHECKPOINT_RULE,
         "conditions": list(CONDITIONS),
         "prompt_version": PROMPT_VERSION,
@@ -158,6 +162,33 @@ def _repeat_identity(row):
     return row["game"], row["seat"], row["checkpoint"], row["model"], row["repeat"]
 
 
+def validate_development_snapshot(snapshot):
+    """Require the frozen settings of a full paid development run."""
+    manifest = snapshot.get("dataset")
+    if (
+        snapshot.get("experiment") != "avalon_replay"
+        or snapshot.get("split") != "development"
+        or snapshot.get("fixture")
+        or snapshot.get("provider") != "openai"
+        or snapshot.get("repeats") != 3
+        or snapshot.get("prompt_version") != PROMPT_VERSION
+        or snapshot.get("prompt_sha256") != _prompt_fingerprint()
+        or snapshot.get("prompt") != INSTRUCTIONS
+        or snapshot.get("dataset_revision") != DATASET_REVISION
+        or not isinstance(manifest, dict)
+        or manifest.get("revision") != DATASET_REVISION
+        or snapshot.get("manifest_sha256") != _manifest_fingerprint(manifest)
+        or snapshot.get("games") != manifest.get("development")
+        or snapshot.get("models") != list(BENCHMARK_MODELS)
+        or snapshot.get("active_models") != list(BENCHMARK_MODELS)
+        or snapshot.get("requested_models") != REQUESTED_MODELS
+        or snapshot.get("reasoning_effort") != REASONING_EFFORT
+        or snapshot.get("checkpoint_rule") != CHECKPOINT_RULE
+        or snapshot.get("conditions") != list(CONDITIONS)
+    ):
+        raise ValueError("Use a saved three-repeat OpenAI development run with the frozen Avalon replay protocol")
+
+
 def choose_held_out_repeats(snapshot, schedule, responses, *, development_run_id):
     """Freeze one or three held-out repeats from saved development responses.
 
@@ -165,16 +196,9 @@ def choose_held_out_repeats(snapshot, schedule, responses, *, development_run_id
     are a mapping from (game, seat, checkpoint, model, repeat) to a validated
     percentage mapping or raw response for the with-dialogue condition.
     """
-    if (
-        snapshot["split"] != "development"
-        or snapshot.get("fixture")
-        or snapshot["provider"] == "offline"
-        or snapshot["repeats"] != 3
-        or snapshot["prompt_sha256"] != _prompt_fingerprint()
-        or snapshot["dataset_revision"] != DATASET_REVISION
-        or not development_run_id
-    ):
-        raise ValueError("Use a saved three-repeat development run with the frozen prompt")
+    validate_development_snapshot(snapshot)
+    if not isinstance(development_run_id, str) or not development_run_id.strip():
+        raise ValueError("Repeat selection requires the development run ID")
 
     expected = [row for row in schedule if row["condition"] == "with_dialogue"]
     scheduled_games = {row["game"] for row in expected}
@@ -208,23 +232,14 @@ def choose_held_out_repeats(snapshot, schedule, responses, *, development_run_id
         )
         scores[row["model"], row["repeat"], row["game"]].append(score)
 
-    rankings = []
     game_weighted_scores = {}
-    tied = False
     if missing == 0:
         for repeat in (1, 2, 3):
-            by_model = {
+            game_weighted_scores[str(repeat)] = {
                 model: mean(mean(scores[model, repeat, game]) for game in sorted(scheduled_games))
                 for model in BENCHMARK_MODELS
             }
-            game_weighted_scores[str(repeat)] = by_model
-            ranking = sorted(by_model, key=by_model.__getitem__)
-            rankings.append(ranking)
-            ordered_scores = [by_model[model] for model in ranking]
-            tied |= any(
-                right - left <= 1e-12 for left, right in zip(ordered_scores, ordered_scores[1:])
-            )
-    stable = bool(rankings) and all(ranking == rankings[0] for ranking in rankings)
+    rankings, repeats = _rank_repeats(game_weighted_scores)
     return {
         "rule": REPEAT_RULE,
         "development_run_id": development_run_id,
@@ -233,18 +248,34 @@ def choose_held_out_repeats(snapshot, schedule, responses, *, development_run_id
         "prompt_version": snapshot["prompt_version"],
         "prompt_sha256": snapshot["prompt_sha256"],
         "models": list(BENCHMARK_MODELS),
-        "requested_models": snapshot["requested_models"],
+        "requested_models": snapshot["requested_models"].copy(),
         "reasoning_effort": REASONING_EFFORT,
         "condition": "with_dialogue",
         "eligible_development_predictions": len(expected),
         "missing_development_predictions": missing,
         "rankings": rankings,
         "game_weighted_scores": game_weighted_scores,
-        "repeats": 1 if stable and not tied else 3,
+        "repeats": repeats,
     }
 
 
-def _frozen_repeat_count(selection, manifest):
+def _rank_repeats(scores):
+    rankings = []
+    tied = False
+    for repeat in sorted(scores):
+        by_model = scores[repeat]
+        ranking = sorted(BENCHMARK_MODELS, key=by_model.__getitem__)
+        rankings.append(ranking)
+        ordered_scores = [by_model[model] for model in ranking]
+        tied |= any(
+            right - left <= 1e-12 for left, right in zip(ordered_scores, ordered_scores[1:])
+        )
+    stable = bool(rankings) and all(ranking == rankings[0] for ranking in rankings)
+    return rankings, 1 if stable and not tied else 3
+
+
+def validate_repeat_selection(selection, manifest, requested_models):
+    """Check saved provenance and that the evidence supports the chosen count."""
     if (
         not isinstance(selection, dict)
         or selection.get("rule") != REPEAT_RULE
@@ -254,11 +285,34 @@ def _frozen_repeat_count(selection, manifest):
         or selection.get("prompt_sha256") != _prompt_fingerprint()
         or selection.get("models") != list(BENCHMARK_MODELS)
         or selection.get("requested_models") != REQUESTED_MODELS
+        or selection["requested_models"] != requested_models
         or selection.get("reasoning_effort") != REASONING_EFFORT
         or selection.get("condition") != "with_dialogue"
         or type(selection.get("repeats")) is not int
         or selection["repeats"] not in (1, 3)
-        or not selection.get("development_run_id")
+        or not isinstance(selection.get("development_run_id"), str)
+        or not selection["development_run_id"].strip()
     ):
         raise ValueError("Repeat selection does not match the frozen Avalon replay protocol")
+    eligible = selection.get("eligible_development_predictions")
+    missing = selection.get("missing_development_predictions")
+    scores = selection.get("game_weighted_scores")
+    if (
+        type(eligible) is not int
+        or eligible <= 0
+        or eligible % (len(BENCHMARK_MODELS) * 3)
+        or type(missing) is not int
+        or not 0 <= missing <= eligible
+        or not isinstance(scores, dict)
+        or scores.keys() != (set() if missing else {"1", "2", "3"})
+        or any(
+            not isinstance(by_model, dict) or by_model.keys() != set(BENCHMARK_MODELS)
+            or any(type(score) not in (int, float) or not 0 <= score <= 1 for score in by_model.values())
+            for by_model in scores.values()
+        )
+    ):
+        raise ValueError("Repeat selection contains invalid development evidence")
+    rankings, repeats = _rank_repeats(scores)
+    if selection.get("rankings") != rankings or selection["repeats"] != repeats:
+        raise ValueError("Repeat selection count or rankings do not match the development scores")
     return selection["repeats"]

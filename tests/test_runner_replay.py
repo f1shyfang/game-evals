@@ -10,6 +10,7 @@ import pytest
 
 from game_evals.experiment import create_run
 from game_evals.providers import ModelResult, OfflineAdapter
+from game_evals.repeat_export import export_repeat_selection
 from game_evals.runner import execute_run
 from game_evals.store import open_store
 
@@ -141,7 +142,7 @@ def test_responses_adapter_captures_usage_and_exact_body_without_network():
     }) == pytest.approx(240 / 1_000_000)
 
 
-def test_scored_development_run_produces_valid_held_out_settings_without_network(tmp_path):
+def test_scored_development_run_exports_valid_held_out_settings_without_network(tmp_path, monkeypatch):
     from game_evals.runner import get_snapshot, score_run
 
     class FakePaidProvider:
@@ -160,19 +161,63 @@ def test_scored_development_run_produces_valid_held_out_settings_without_network
     config.write_text(held_out.read_text().replace(
         "../data/avalon/manifest.json", str(ROOT / "data" / "avalon" / "manifest.json"),
     ))
-    with open_store(":memory:") as db:
+    path = tmp_path / "avalon_replay_repeat_selection.json"
+    database = tmp_path / "runs" / "replay.sqlite3"
+    settings = {"bootstrap_samples": 20, "bootstrap_seed": 0}
+    with open_store(database) as db:
         development_id = create_run(db, development)
+        unfinished_report = score_run(db, development_id, settings)["report_id"]
         snapshot = get_snapshot(db, development_id)
         result = execute_run(db, development_id, adapter=FakePaidProvider())
         assert result["processed"] == snapshot["request_count"]
-        report = score_run(
-            db, development_id, {"bootstrap_samples": 20, "bootstrap_seed": 0},
-        )["report"]
-        decision = report["held_out_repeat_selection"]
+        scored = score_run(db, development_id, settings)
+        report_id = scored["report_id"]
+        decision = scored["report"]["held_out_repeat_selection"]
         assert decision["repeats"] == 3
         assert decision["development_run_id"] == development_id
         assert decision["missing_development_predictions"] == 0
-        (tmp_path / "avalon_replay_repeat_selection.json").write_text(json.dumps(decision))
+        with pytest.raises(ValueError, match="no eligible saved development repeat selection"):
+            export_repeat_selection(db, unfinished_report, path)
+        assert not path.exists()
+
+        def fail_to_flush(_descriptor):
+            raise OSError("test write failure")
+
+        with monkeypatch.context() as patch:
+            patch.setattr("game_evals.repeat_export.os.fsync", fail_to_flush)
+            with pytest.raises(OSError, match="test write failure"):
+                export_repeat_selection(db, report_id, path)
+        assert set(tmp_path.iterdir()) == {config, database.parent}
+
+        result = cli(database, "export-repeat-selection", str(report_id), str(path))
+        assert result == {"report_id": report_id, "run_id": development_id, "path": str(path), "repeats": 3}
+        assert json.loads(path.read_text()) == decision
+        original_modified = path.stat().st_mtime_ns
+        assert export_repeat_selection(db, report_id, path) == result
+        assert path.stat().st_mtime_ns == original_modified
+
         frozen = get_snapshot(db, create_run(db, config))
         assert frozen["repeat_decision"] == decision
         assert len(frozen["games"]) == 15
+
+        conflicting = json.dumps({**decision, "development_run_id": "other-run"})
+        path.write_text(conflicting)
+        with pytest.raises(ValueError, match="conflicting repeat selection"):
+            export_repeat_selection(db, report_id, path)
+        assert path.read_text() == conflicting
+        assert set(tmp_path.iterdir()) == {config, database.parent, path}
+
+
+def test_export_requires_an_eligible_saved_report(tmp_path):
+    from game_evals.runner import score_run
+
+    path = tmp_path / "selection.json"
+    with open_store(":memory:") as db:
+        with pytest.raises(ValueError, match="Unknown report 1"):
+            export_repeat_selection(db, 1, path)
+        fixture = create_run(db, FIXTURE)
+        execute_run(db, fixture, adapter=OfflineAdapter())
+        report = score_run(db, fixture, {"bootstrap_samples": 20, "bootstrap_seed": 0})
+        with pytest.raises(ValueError, match="no eligible saved development repeat selection"):
+            export_repeat_selection(db, report["report_id"], path)
+    assert not path.exists()

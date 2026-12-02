@@ -131,4 +131,4 @@ def build_live_report(db, run_id, snapshot, settings):
     report["timing"] = {"evaluator_execution": "serial", "games": timings}
     report["provider"] = snapshot["provider"]
     report["requested_models"] = snapshot["requested_models"]
-    return f"{snapshot['game']}-live-scorer-v1", report
+    return f"{snapshot['game']}-live-scorer-v2", report

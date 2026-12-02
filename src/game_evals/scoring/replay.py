@@ -47,7 +47,7 @@ def _case_scores(predictions):
 def _repeat_summary(predictions):
     cases = defaultdict(list)
     for key, score in predictions.items():
-        cases[key[:3]].append(score)
+        cases[key[:-1]].append(score)
     return {
         "repeated_cases": sum(len(scores) > 1 for scores in cases.values()),
         "mean_within_case_range": average(

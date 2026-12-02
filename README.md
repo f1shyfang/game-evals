@@ -38,9 +38,27 @@ The native six-seat Avalon pilot runs 108 matched games across six deals. The fi
 
 The optional `openai` install extra enables the Responses API adapter. Paid experiments require an OpenAI project credential with access to the configured models and a frozen pricing basis in TOML. Reports include requested and returned IDs, usage, and cost estimates for observed attempts.
 
-For the recorded replay, run `experiments/avalon_replay_dev.toml` first. After the development run finishes, save the `report.held_out_repeat_selection` object from the score output to `experiments/avalon_replay_repeat_selection.json`. The held-out experiment validates that the repeat selection matches its dataset, prompt, and model settings. Budget for 1,296 development requests and 960 or 2,880 held-out requests, before retries. Model comparisons require paid runs.
+For the recorded replay, run `experiments/avalon_replay_dev.toml` first. After the development run finishes, score it and pass the returned numeric `report_id` to the export command.
+
+```sh
+game-evals score DEVELOPMENT_RUN_ID
+game-evals export-repeat-selection REPORT_ID experiments/avalon_replay_repeat_selection.json
+game-evals run experiments/avalon_replay_held_out.toml
+```
+
+The held-out experiment validates that the repeat selection matches its dataset, prompt, and model settings. Budget for 1,296 development requests and 960 or 2,880 held-out requests, before retries. Model comparisons require paid runs.
 
 Freeze the live sample sizes, discussion word limits, checkpoint rules, and deal schedules before collecting scored model results.
+
+## Compare saved pilot reports
+
+Run the pilots in the same database and score each run. Pass the numeric report IDs from those scoring passes to `profile`. For example, if the reports are numbered 1 through 4:
+
+```sh
+game-evals profile 1 2 3 4 > capability-profile.json
+```
+
+You can also select a subset of the four pilots. The JSON groups evidence by model and game, identifies its source report, and labels offline and development evidence. Reusing the same report IDs preserves the selected scoring passes when a run is rescored.
 
 ## Run the tests
 
