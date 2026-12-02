@@ -86,13 +86,13 @@ Freeze the live sample sizes, discussion word limits, checkpoint rules, and deal
 
 ## Export a score table
 
-Use the numeric report ID returned by `score` or `score-hanabi-tournament` to export recorded Avalon, two-player Hanabi tournament, or five-player Avalon tournament results.
+Use the numeric report ID returned by `score` or `score-hanabi-tournament` to export recorded Avalon results, any of the three live pilots, or either tournament.
 
 ```sh
 game-evals --db results.sqlite3 export-report REPORT_ID > scores.md
 ```
 
-The Markdown includes the run ID, scorer version, scoring settings and evidence source. Re-exporting the same report reads the saved estimates and intervals, including after a later scoring pass. Offline fixtures carry an explicit label. An em dash marks unavailable values, including intervals that a single deal cannot support.
+The Markdown includes the run ID, scorer version, scoring settings and evidence source. Re-exporting the same report reads the saved estimates and intervals, including after a later scoring pass. Live pilot tables include outcomes and forecasts, followed by action legality, engine moves, acting and evaluator retries, and inference cost by model and role or partner. Offline fixtures carry an explicit label. An em dash marks unavailable values, including intervals that a single deal cannot support.
 
 ## Compare saved pilot reports
 

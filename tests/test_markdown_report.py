@@ -63,3 +63,22 @@ def test_combined_report_labels_contributing_development_games(tmp_path, capsys)
     for report_id, heading in [("1", "Includes development games"), ("2", "Candidate results")]:
         assert main(["--db", str(path), "export-report", report_id]) == 0
         assert f"**{heading}**" in capsys.readouterr().out
+
+
+def test_export_live_pilots_without_explicit_format(tmp_path, capsys):
+    path = tmp_path / "pilots.db"
+    pilots = [("avalon", "Six-player Avalon"), ("hanabi", "Two-player Hanabi"), ("werewolf", "Seven-player Werewolf")]
+    with open_store(path) as db, db:
+        for game, _ in pilots:
+            snapshot = {"mode": "live", "game": game, "provider": "offline", "status": "development"}
+            db.execute("INSERT INTO runs (id, snapshot) VALUES (?,?)", (game, encode(snapshot)))
+            db.execute(
+                "INSERT INTO reports (run_id, scorer_version, settings, report) VALUES (?, 'v1', '{}', ?)",
+                (game, encode({"shared": {"games": [{"game": game}], "operating": {"fallback_games": 0}}})),
+            )
+    for index, (_, title) in enumerate(pilots, start=1):
+        assert main(["--db", str(path), "export-report", str(index)]) == 0
+        output = capsys.readouterr().out
+        assert f"# {title} pilot" in output
+        assert "**Offline fixture results**" in output
+        assert "### Action legality and engine moves" in output
